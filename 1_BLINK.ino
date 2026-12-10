@@ -8,7 +8,7 @@
        - Hold BOOT button (GPIO 0) for 3 seconds (or send 'w' in Serial) to open Wi-Fi Setup AP anytime
     2. Onboard WS2812 RGB LED (GPIO 48) -> Non-blocking 3-second multi-color blink
     3. SH1106G I2C OLED (SDA=8, SCL=9 + Auto-Pin Scanner & Live Hot-Plug Recovery)
-    4. INMP441 I2S Mic (WS=4, SCK=5, SD=6) -> Live VU volume bar
+    4. INMP441 I2S Mic (WS=4, SCK=5, SD=6) -> Live listening paused by default (MIC_ALWAYS_LISTEN 0); active on demand during BOOT/Serial record-and-playback
     5. MAX98357A I2S Amp (DIN=7, BCLK=15, LRC=16, optional SD=17/3V3)
        -> Short-press BOOT button (GPIO 0) anytime to record 2.5s from Mic & play back on Speaker!
 */
@@ -61,8 +61,9 @@ const uint8_t RGB_PIN = 48;
 #endif
 
 // ==================== AUDIO SETTINGS =====================
-#define SAMPLE_RATE      16000
-#define REC_SECONDS      2.5f
+#define SAMPLE_RATE       16000
+#define REC_SECONDS       2.5f
+#define MIC_ALWAYS_LISTEN 0 // Set to 1 to re-enable continuous live mic listening & VU meter
 const size_t REC_SAMPLES = (size_t)(SAMPLE_RATE * REC_SECONDS);
 
 Adafruit_SH1106G display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET, 100000UL, 100000UL);
@@ -79,6 +80,7 @@ int activeScl     = DEFAULT_OLED_SCL;
 uint8_t activeAddr = 0x3C;
 
 bool micInitOk    = false;
+bool micActive    = false;
 bool spkInitOk    = false;
 int16_t *recBuffer = nullptr;
 
@@ -544,8 +546,28 @@ void drawStatusMessage(const char *title, const char *line1, const char *line2) 
 }
 
 // ==================== MIC READER =========================
+bool startMicInput() {
+  if (micActive) return true;
+  i2sMic.setPins(MIC_SCK_PIN, MIC_WS_PIN, -1, MIC_SD_PIN);
+  micInitOk = i2sMic.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+  micActive = micInitOk;
+  if (micActive) {
+    dcOffset = 0;
+  }
+  return micActive;
+}
+
+void stopMicInput() {
+  if (micActive) {
+    i2sMic.end();
+    micActive = false;
+  }
+  micLevelPct = 0;
+  micPeakPct = 0;
+}
+
 size_t readMicSamples16(int16_t *outMono, size_t maxSamples) {
-  if (!micInitOk) return 0;
+  if (!micInitOk || !micActive) return 0;
 
   static int32_t rawStereo[256 * 2];
   if (maxSamples > 256) maxSamples = 256;
@@ -601,8 +623,13 @@ size_t readMicSamples16(int16_t *outMono, size_t maxSamples) {
 }
 
 void runRecordAndPlaybackTest() {
-  if (!recBuffer || !micInitOk || !spkInitOk) {
-    Serial.println("Cannot run Rec/Play: buffer or I2S not ready.");
+  if (!recBuffer || !spkInitOk) {
+    Serial.println("Cannot run Rec/Play: buffer or speaker I2S not ready.");
+    return;
+  }
+
+  if (!micActive && !startMicInput()) {
+    Serial.println("Cannot run Rec/Play: mic I2S init failed.");
     return;
   }
 
@@ -610,6 +637,13 @@ void runRecordAndPlaybackTest() {
   rgbLedWrite(RGB_PIN, BRIGHTNESS, 0, 0);
   playTone(880.0f, 120, 14000);
   drawStatusMessage("MIC -> SPEAKER TEST", "SPEAK NOW!", "Recording 2.5 sec...");
+
+#if !MIC_ALWAYS_LISTEN
+  int16_t warmup[256];
+  for (int i = 0; i < 6; i++) {
+    readMicSamples16(warmup, 256);
+  }
+#endif
 
   size_t collected = 0;
   while (collected < REC_SAMPLES) {
@@ -619,6 +653,10 @@ void runRecordAndPlaybackTest() {
     if (got == 0) break;
     collected += got;
   }
+
+#if !MIC_ALWAYS_LISTEN
+  stopMicInput();
+#endif
 
   Serial.printf(">>> RECORDED %u samples. PLAYING BACK ON MAX98357A... <<<\n", (unsigned)collected);
   rgbLedWrite(RGB_PIN, 0, BRIGHTNESS, 0);
@@ -664,6 +702,7 @@ void drawLiveDashboard() {
   display.drawFastHLine(0, 10, 128, SH110X_WHITE);
 
   // Row 2 (y=14): Mic status & volume %
+#if MIC_ALWAYS_LISTEN
   display.setCursor(0, 14);
   if (!micInitOk) {
     display.print("MIC: I2S INIT FAIL");
@@ -681,6 +720,12 @@ void drawLiveDashboard() {
   }
   int peakX = 2 + (micPeakPct * 123) / 100;
   display.drawFastVLine(peakX, 26, 8, SH110X_WHITE);
+#else
+  display.setCursor(0, 14);
+  display.print("MIC: OFF (Standby)");
+  display.setCursor(0, 27);
+  display.print("Live Listen: PAUSED");
+#endif
 
   // Row 3 (y=39): Speaker & RGB LED color
   display.setCursor(0, 39);
@@ -742,13 +787,17 @@ void setup() {
     Serial.println("[OLED] FAIL: Not responding on (8,9), (9,8), or adjacent pins! Check OLED VCC->3V3 & GND.");
   }
 
-  // 2. Initialize INMP441 Microphone on I2S0
-  i2sMic.setPins(MIC_SCK_PIN, MIC_WS_PIN, -1, MIC_SD_PIN);
-  micInitOk = i2sMic.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
-  int16_t dummy[256];
-  for (int i = 0; i < 10; i++) readMicSamples16(dummy, 256);
+  // 2. Initialize INMP441 Microphone on I2S0 (only when always-listening is enabled)
+#if MIC_ALWAYS_LISTEN
+  if (startMicInput()) {
+    int16_t dummy[256];
+    for (int i = 0; i < 10; i++) readMicSamples16(dummy, 256);
+  }
   Serial.printf("[MIC]  INMP441 (WS=4, SCK=5, SD=6): %s (Ch=%s)\n",
                 micSignalAlive ? "PASS" : "CHECK WIRES", micChannelNote);
+#else
+  Serial.println("[MIC]  INMP441 (WS=4, SCK=5, SD=6): IDLE (always-listening disabled)");
+#endif
 
   // 3. Initialize MAX98357A Speaker Amplifier on I2S1
   i2sSpk.setPins(SPK_BCLK_PIN, SPK_LRC_PIN, SPK_DIN_PIN, -1);
@@ -844,12 +893,17 @@ void loop() {
     }
   }
 
-  // 6. Read live INMP441 audio block & update OLED VU meter
+  // 6. Read live INMP441 audio block (when enabled) & update OLED dashboard
+#if MIC_ALWAYS_LISTEN
   int16_t block[256];
   readMicSamples16(block, 256);
+#else
+  delay(5);
+#endif
 
   static uint32_t lastOledMs = 0;
-  if (oledOk && (now - lastOledMs >= 60)) {
+  const uint32_t oledIntervalMs = MIC_ALWAYS_LISTEN ? 60 : 250;
+  if (oledOk && (now - lastOledMs >= oledIntervalMs)) {
     lastOledMs = now;
     drawLiveDashboard();
   }
@@ -860,6 +914,7 @@ void loop() {
     String wifiInfo = (WiFi.status() == WL_CONNECTED)
                         ? WiFi.localIP().toString()
                         : (apPortalActive ? String("AP:192.168.4.1") : String("Connecting"));
+#if MIC_ALWAYS_LISTEN
     Serial.printf("Status | WiFi:%s | OLED:%s | MIC:%s (Ch:%s, Vol:%3d%%) | SPK:%s\n",
                   wifiInfo.c_str(),
                   oledOk ? "OK" : "FAIL",
@@ -867,5 +922,11 @@ void loop() {
                   micChannelNote,
                   micLevelPct,
                   spkInitOk ? "OK" : "FAIL");
+#else
+    Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s\n",
+                  wifiInfo.c_str(),
+                  oledOk ? "OK" : "FAIL",
+                  spkInitOk ? "OK" : "FAIL");
+#endif
   }
 }
