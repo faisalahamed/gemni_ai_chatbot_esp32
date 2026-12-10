@@ -87,29 +87,35 @@ bool isValidVoiceName(const String &v) {
 
 void loadApiConfig() {
   prefs.begin("api_cfg", true);
-  savedApiKey     = prefs.getString("gemini_key", "");
-  savedChatModel  = prefs.getString("chat_model", DEFAULT_CHAT_MODEL);
-  savedVoiceName  = prefs.getString("voice_name", DEFAULT_VOICE_NAME);
-  savedTtsEnabled = prefs.getBool("tts_enabled", true);
+  savedApiKey      = prefs.getString("gemini_key", "");
+  savedChatModel   = prefs.getString("chat_model", DEFAULT_CHAT_MODEL);
+  savedVoiceName   = prefs.getString("voice_name", DEFAULT_VOICE_NAME);
+  savedTtsEnabled  = prefs.getBool("tts_enabled", true);
+  uint8_t vol      = prefs.getUChar("spk_vol", DEFAULT_SPEAKER_VOLUME_PCT);
   prefs.end();
 
   savedApiKey.trim();
   if (!isValidChatModel(savedChatModel)) savedChatModel = DEFAULT_CHAT_MODEL;
   if (!isValidVoiceName(savedVoiceName)) savedVoiceName = DEFAULT_VOICE_NAME;
+  if (vol < 5 || vol > 100) vol = DEFAULT_SPEAKER_VOLUME_PCT;
+  speakerVolumePct = vol;
 }
 
-void saveApiConfig(const String &key, const String &model, const String &voice, bool ttsEnabled) {
+void saveApiConfig(const String &key, const String &model, const String &voice, bool ttsEnabled, uint8_t volPct = speakerVolumePct) {
+  if (volPct < 5 || volPct > 100) volPct = DEFAULT_SPEAKER_VOLUME_PCT;
   prefs.begin("api_cfg", false);
   prefs.putString("gemini_key", key);
   prefs.putString("chat_model", model);
   prefs.putString("voice_name", voice);
   prefs.putBool("tts_enabled", ttsEnabled);
+  prefs.putUChar("spk_vol", volPct);
   prefs.end();
 
-  savedApiKey     = key;
-  savedChatModel  = model;
-  savedVoiceName  = voice;
-  savedTtsEnabled = ttsEnabled;
+  savedApiKey      = key;
+  savedChatModel   = model;
+  savedVoiceName   = voice;
+  savedTtsEnabled  = ttsEnabled;
+  speakerVolumePct = volPct;
 }
 
 void clearApiConfig() {
@@ -141,7 +147,8 @@ String buildStatusJson() {
   out += "\"apiMasked\":\"" + jsonEscape(maskApiKey(savedApiKey)) + "\",";
   out += "\"model\":\"" + jsonEscape(savedChatModel) + "\",";
   out += "\"voice\":\"" + jsonEscape(savedVoiceName) + "\",";
-  out += "\"tts\":" + String(savedTtsEnabled ? "true" : "false");
+  out += "\"tts\":" + String(savedTtsEnabled ? "true" : "false") + ",";
+  out += "\"vol\":" + String((int)speakerVolumePct);
   out += "}";
   return out;
 }
@@ -307,7 +314,7 @@ String buildPortalHtml() {
   page += "<hr class='div'><h2>Gemini Chatbot API</h2>";
   page += "<label for='apikey'>Google AI Studio (Gemini) API Key</label>";
   page += "<input id='apikey' name='apikey' type='password' maxlength='128' placeholder='";
-  page += (savedApiKey.length() > 0) ? "Leave blank to keep saved key" : "Paste AIza... Gemini API key";
+  page += (savedApiKey.length() > 0) ? "Leave blank to keep saved key" : "Paste Gemini API key (AQ.../AIza...)";
   page += "'>";
   page += "<label class='row'><input type='checkbox' onclick=\"var k=document.getElementById('apikey');k.type=this.checked?'text':'password';\"> Show API key</label>";
 
@@ -326,6 +333,15 @@ String buildPortalHtml() {
   page += "</select>";
 
   page += "<label class='row'><input id='tts' name='tts' type='checkbox' value='1'" + String(savedTtsEnabled ? " checked" : "") + "> Speak Replies (TTS)</label>";
+
+  page += "<label for='vol'>Speaker Volume</label>";
+  page += "<select id='vol' name='vol'>";
+  const uint8_t vols[] = {10, 20, 35, 50, 75, 100};
+  for (uint8_t v : vols) {
+    page += "<option value='" + String((int)v) + "'" + (speakerVolumePct == v ? " selected" : "") + ">" + String((int)v) + "%</option>";
+  }
+  page += "</select>";
+
   page += "<button id='saveBtn' class='btn btn-primary' type='submit'>Save Settings</button></form>";
 
   page += "<div class='clear-row'>";
@@ -353,7 +369,7 @@ String buildPortalHtml() {
   page += "document.getElementById('clearWifiBtn').style.display=st.hasSavedWifi?'block':'none';";
   page += "document.getElementById('clearApiBtn').style.display=st.apiConfigured?'block':'none';";
   page += "document.getElementById('pass').placeholder=st.hasSavedWifi?'Leave blank to keep saved password':'Enter Wi-Fi password';";
-  page += "document.getElementById('apikey').placeholder=st.apiConfigured?'Leave blank to keep saved key':'Paste AIza... Gemini API key';";
+  page += "document.getElementById('apikey').placeholder=st.apiConfigured?'Leave blank to keep saved key':'Paste Gemini API key (AQ.../AIza...)';";
   page += "}";
   page += "function startPoll(){if(pollTimer)clearInterval(pollTimer);pollCount=0;pollTimer=setInterval(function(){pollCount++;";
   page += "req('GET','/api/status',null,4000,function(ok,txt){if(!ok){if(pollCount>=15){clearInterval(pollTimer);pollTimer=null;}return;}";
@@ -367,7 +383,7 @@ String buildPortalHtml() {
   page += "try{var d=JSON.parse(txt);if(d.status)renderStatus(d.status);showMsg(esc(d.message||'Cleared.'),true);}catch(e){showMsg('Cleared.',true);}});}" ;
   page += "document.getElementById('setupForm').onsubmit=function(e){if(e&&e.preventDefault)e.preventDefault();";
   page += "var btn=document.getElementById('saveBtn');btn.disabled=true;btn.innerHTML='Saving...';";
-  page += "var kv=['ajax=1','ssid='+encodeURIComponent(document.getElementById('ssid').value),'pass='+encodeURIComponent(document.getElementById('pass').value),'apikey='+encodeURIComponent(document.getElementById('apikey').value),'model='+encodeURIComponent(document.getElementById('model').value),'voice='+encodeURIComponent(document.getElementById('voice').value)];";
+  page += "var kv=['ajax=1','ssid='+encodeURIComponent(document.getElementById('ssid').value),'pass='+encodeURIComponent(document.getElementById('pass').value),'apikey='+encodeURIComponent(document.getElementById('apikey').value),'model='+encodeURIComponent(document.getElementById('model').value),'voice='+encodeURIComponent(document.getElementById('voice').value),'vol='+encodeURIComponent(document.getElementById('vol').value)];";
   page += "if(document.getElementById('openNet').checked)kv.push('openNet=1');";
   page += "if(document.getElementById('tts').checked)kv.push('tts=1');";
   page += "req('POST','/save',kv.join('&'),8000,function(ok,txt){";
@@ -404,6 +420,9 @@ void setupWebServerRoutes() {
     String model = webServer.arg("model");
     String voice = webServer.arg("voice");
     bool tts     = webServer.hasArg("tts");
+    int volArg   = webServer.hasArg("vol") ? webServer.arg("vol").toInt() : (int)speakerVolumePct;
+    if (volArg < 5 || volArg > 100) volArg = DEFAULT_SPEAKER_VOLUME_PCT;
+    uint8_t volPct = (uint8_t)volArg;
 
     ssid.trim();
     key.trim();
@@ -416,21 +435,23 @@ void setupWebServerRoutes() {
     bool ok = true;
     String msg = "";
 
-    // 1. Update Gemini API settings (preserving savedApiKey when left blank)
+    // 1. Update Gemini API & Audio settings (preserving savedApiKey when left blank)
     String finalKey = (key.length() > 0) ? key : savedApiKey;
     bool apiChanged = (key.length() > 0) ||
                       (model != savedChatModel) ||
                       (voice != savedVoiceName) ||
-                      (tts != savedTtsEnabled);
+                      (tts != savedTtsEnabled) ||
+                      (volPct != speakerVolumePct);
 
     if (apiChanged) {
-      saveApiConfig(finalKey, model, voice, tts);
-      Serial.printf("[API] Saved config: Key=%s | Model=%s | Voice=%s | TTS=%s\n",
+      saveApiConfig(finalKey, model, voice, tts, volPct);
+      Serial.printf("[API] Saved config: Key=%s | Model=%s | Voice=%s | TTS=%s | Vol=%u%%\n",
                     savedApiKey.length() > 0 ? maskApiKey(savedApiKey).c_str() : "NONE",
                     savedChatModel.c_str(),
                     savedVoiceName.c_str(),
-                    savedTtsEnabled ? "ON" : "OFF");
-      msg += (savedApiKey.length() > 0) ? "API settings saved. " : "Model/Voice preferences saved. ";
+                    savedTtsEnabled ? "ON" : "OFF",
+                    (unsigned)speakerVolumePct);
+      msg += (savedApiKey.length() > 0) ? "API & audio settings saved. " : "Preferences saved. ";
     }
 
     // 2. Save Wi-Fi credentials (preserving savedPass if SSID unchanged and password blank)

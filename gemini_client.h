@@ -886,9 +886,9 @@ bool speakGeminiReply(const String &replyText, String &outErr) {
     }
   }
 
-  Serial.printf("[TTS] Playing %u B (%.1fs @ %u Hz) via %s...\n",
+  Serial.printf("[TTS] Playing %u B (%.1fs @ %u Hz, Vol:%u%%) via %s...\n",
                 (unsigned)audioBytes, (audioBytes / 2.0f) / (float)playRate,
-                (unsigned)playRate, usedModel.c_str());
+                (unsigned)playRate, (unsigned)speakerVolumePct, usedModel.c_str());
 
   rgbLedWrite(RGB_PIN, 0, BRIGHTNESS, 0);
   playTtsPcm16Mono((const int16_t *)audioPtr, audioBytes / 2, playRate);
@@ -944,7 +944,7 @@ void runVoiceToGemini() {
     rgbLedWrite(RGB_PIN, BRIGHTNESS, BRIGHTNESS, 0);
     playTone(330.0f, 150, 12000);
     Serial.println("[API] Cannot send voice: Wi-Fi is offline.");
-    drawStatusMessage("OFFLINE", "NO WIFI", "Check router/portal");
+    drawStatusMessage("OFFLINE", "NO WIFI", "Hold BOOT 3s: Cfg");
     delay(1500);
     return;
   }
@@ -952,8 +952,9 @@ void runVoiceToGemini() {
   if (savedApiKey.length() == 0) {
     rgbLedWrite(RGB_PIN, BRIGHTNESS, BRIGHTNESS, 0);
     playTone(330.0f, 150, 12000);
-    String ipHint = "Open http://" + WiFi.localIP().toString();
-    Serial.printf("[API] Cannot send voice: API key not set. %s\n", ipHint.c_str());
+    String ipHint = "Set at " + WiFi.localIP().toString();
+    Serial.printf("[API] Cannot send voice: API key not set. Open http://%s/\n",
+                  WiFi.localIP().toString().c_str());
     drawStatusMessage("API KEY MISSING", "SET KEY", ipHint.c_str());
     delay(1800);
     return;
@@ -1016,7 +1017,11 @@ void runVoiceToGemini() {
     if (willSpeak) {
       String ttsErr;
       if (!speakGeminiReply(reply, ttsErr)) {
-        Serial.printf("[TTS] Skipped/Fallback to OLED: %s\n", ttsErr.c_str());
+        if (ttsErr.startsWith("HTTP 429")) {
+          Serial.println("[TTS] Daily TTS quota reached (429) — showing reply on OLED.");
+        } else {
+          Serial.printf("[TTS] Skipped/Fallback to OLED: %s\n", ttsErr.c_str());
+        }
         rgbLedWrite(RGB_PIN, 0, BRIGHTNESS, 0);
         playTone(659.25f, 80, 12000);
         playTone(880.00f, 100, 12000);
@@ -1027,6 +1032,13 @@ void runVoiceToGemini() {
       playTone(659.25f, 80, 12000);
       playTone(880.00f, 100, 12000);
     }
+
+    totalVoiceTurns++;
+    Serial.printf("[MEM] Turn #%lu Done -> FreeHeap:%u B (Min:%u B) | FreePSRAM:%u B\n",
+                  (unsigned long)totalVoiceTurns,
+                  (unsigned)ESP.getFreeHeap(),
+                  (unsigned)ESP.getMinFreeHeap(),
+                  (unsigned)ESP.getFreePsram());
   } else {
     rgbLedWrite(RGB_PIN, BRIGHTNESS, BRIGHTNESS, 0);
     playTone(330.0f, 150, 12000);

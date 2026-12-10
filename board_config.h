@@ -119,6 +119,7 @@ String savedChatModel = DEFAULT_CHAT_MODEL;
 String savedVoiceName = DEFAULT_VOICE_NAME;
 bool savedTtsEnabled = true;
 String lastApiNotice = "";
+uint32_t totalVoiceTurns = 0;
 
 // ==================== STATUS LED STATE ===================
 const uint8_t BRIGHTNESS = 48;

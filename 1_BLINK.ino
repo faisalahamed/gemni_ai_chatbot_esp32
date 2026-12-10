@@ -97,11 +97,12 @@ void setup() {
   loadApiConfig();
 
   if (savedApiKey.length() > 0) {
-    Serial.printf("[API]  Gemini Key: SET (%s) | Model:%s | Voice:%s | TTS:%s\n",
+    Serial.printf("[API]  Gemini Key: SET (%s) | Model:%s | Voice:%s | TTS:%s | Vol:%u%%\n",
                   maskApiKey(savedApiKey).c_str(),
                   savedChatModel.c_str(),
                   savedVoiceName.c_str(),
-                  savedTtsEnabled ? "ON" : "OFF");
+                  savedTtsEnabled ? "ON" : "OFF",
+                  (unsigned)speakerVolumePct);
   } else {
     Serial.println("[API]  Gemini Key: NOT SET (open web portal to configure)");
   }
@@ -118,7 +119,23 @@ void setup() {
   setupWebServerRoutes();
   updateStatusLed(true);
 
-  Serial.println("  Controls: Short BOOT = Ask Gemini | Hold BOOT 3s ('w') = Config | 't' = API Ping | 'v' = TTS Test | 'r' = Rec/Play | 'c' = Clear Chat | 's' = Status | 'b' = Chime");
+  Serial.println("  Controls: Short BOOT = Ask Gemini | Hold BOOT 3s ('w') = Config | 'h' = Help");
+}
+
+void printHelpMenu() {
+  Serial.println("\n============= CONTROLS & CONFIG =============");
+  Serial.println("  BOOT Short   : Ask Gemini (press again to stop early)");
+  Serial.println("  BOOT Hold 3s : Open/Exit Wi-Fi & API Config Mode");
+  Serial.println("  't' : Gemini text ping | 'v' : Gemini TTS test");
+  Serial.println("  'r' : Local mic->spk   | 'c' : Clear chat memory");
+  Serial.println("  's' : Current status   | 'w' : Config AP | 'b' : Chime | '+'/'-' : Vol");
+  Serial.printf("  Config -> Model:%s | Voice:%s | TTS:%s | Vol:%u%%\n",
+                savedChatModel.c_str(), savedVoiceName.c_str(),
+                savedTtsEnabled ? "ON" : "OFF", (unsigned)speakerVolumePct);
+  Serial.printf("  Memory -> FreeHeap:%u B (Min:%u B) | FreePSRAM:%u B | Turns:%lu\n",
+                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
+                (unsigned)ESP.getFreePsram(), (unsigned long)totalVoiceTurns);
+  Serial.println("=============================================\n");
 }
 
 void printCurrentStatus() {
@@ -169,6 +186,20 @@ void loop() {
       Serial.println("[CHAT] Conversation history cleared.");
     } else if (cmd == 's' || cmd == 'S') {
       printCurrentStatus();
+    } else if (cmd == 'h' || cmd == 'H' || cmd == '?') {
+      printHelpMenu();
+    } else if (cmd == '+' || cmd == '=') {
+      int v = (int)speakerVolumePct + 10;
+      if (v > 100) v = 100;
+      saveApiConfig(savedApiKey, savedChatModel, savedVoiceName, savedTtsEnabled, (uint8_t)v);
+      Serial.printf("[SPK] Volume: %u%%\n", (unsigned)speakerVolumePct);
+      playTone(659.25f, 80, 12000);
+    } else if (cmd == '-' || cmd == '_') {
+      int v = (int)speakerVolumePct - 10;
+      if (v < 10) v = 10;
+      saveApiConfig(savedApiKey, savedChatModel, savedVoiceName, savedTtsEnabled, (uint8_t)v);
+      Serial.printf("[SPK] Volume: %u%%\n", (unsigned)speakerVolumePct);
+      playTone(523.25f, 80, 12000);
     } else if (cmd == 'w' || cmd == 'W') {
       triggerWiFiSetupMode();
     }

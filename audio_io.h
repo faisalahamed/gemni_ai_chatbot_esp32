@@ -5,7 +5,10 @@
 
 // ==================== SPEAKER OUTPUT =====================
 inline int16_t applySpeakerVolume(int16_t sample) {
-  return (int16_t)(((int32_t)sample * speakerVolumePct) / 100);
+  // Smooth audio-taper blend: 20% -> 12% amp (-18 dB), 50% -> 37.5% (-8.5 dB), 100% -> 100% (0 dB)
+  int32_t v = speakerVolumePct;
+  int32_t gainQ = (50 * v * v + 5000 * v) / 100; // 0..10000
+  return (int16_t)(((int64_t)sample * gainQ) / 10000LL);
 }
 
 void playTone(float freqHz, uint32_t durationMs, int16_t amplitude = 14000) {

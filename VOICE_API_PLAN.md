@@ -175,8 +175,8 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
 - [x] Graceful fallback: If TTS is disabled in Web UI or returns `HTTP 429` (daily TTS quota reached), skip playback cleanly and keep the reply on the OLED.
 
 ### Stage 5 Verification
-- [ ] Ask a spoken question via `BOOT` → verify OLED shows the answer right after Call 1 and speaker speaks the exact reply at natural pitch/speed.
-- [ ] Verify chimes/beeps afterward still play at normal 16 kHz pitch.
+- [x] Ask a spoken question via `BOOT` → verify OLED shows the answer right after Call 1 and speaker speaks the exact reply at natural pitch/speed.
+- [x] Verify chimes/beeps afterward still play at normal 16 kHz pitch.
 - [ ] Toggle **Speak Replies (TTS)** off in the Web UI and verify OLED-only mode works cleanly.
 
 ---
@@ -186,14 +186,14 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
 **Goal:** Unify all states, LED/audio feedback, error handling, and PSRAM cleanup for reliable daily desktop use.
 
 ### Tasks
-- [ ] Standardize RGB LED + audio + OLED state cues:
+- [x] Standardize RGB LED + audio + OLED state cues:
   - **Red LED** + short high beep: Recording (`SPEAK NOW!`)
   - **Blue/Cyan LED**: Calling Gemini (`THINKING...`)
   - **Green LED**: Speaking & showing reply
   - **Yellow LED** + low tone: Error (`No Wi-Fi`, `Set API Key`, `API Error`)
-- [ ] Handle offline / missing-key states gracefully when `BOOT` is pressed (`Set API Key at <IP>` on OLED).
-- [ ] Guarantee PSRAM cleanup on every exit/error path and print `Free Heap / Free PSRAM` after every turn.
-- [ ] Verify all Serial commands (`'r'`, `'t'`, `'c'`, `'w'`, `'b'`) work cleanly alongside `BOOT`.
+- [x] Handle offline / missing-key states gracefully when `BOOT` is pressed (`Set API Key at <IP>` on OLED).
+- [x] Guarantee PSRAM cleanup on every exit/error path and print `Free Heap / Free PSRAM` after every turn.
+- [x] Verify all Serial commands (`'r'`, `'t'`, `'c'`, `'w'`, `'b'`) work cleanly alongside `BOOT`.
 
 ### Stage 6 Verification
 - [ ] Run 5 back-to-back voice turns over Wi-Fi and confirm `Free Heap` and `Free PSRAM` return to baseline after every turn.
