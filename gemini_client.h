@@ -939,7 +939,7 @@ void runGeminiPingTest() {
   }
 }
 
-void runVoiceToGemini() {
+void runVoiceToGemini(bool useVadAutoStop = false) {
   if (WiFi.status() != WL_CONNECTED) {
     rgbLedWrite(RGB_PIN, BRIGHTNESS, BRIGHTNESS, 0);
     playTone(330.0f, 150, 12000);
@@ -966,7 +966,7 @@ void runVoiceToGemini() {
   }
 
   VoiceCaptureResult res;
-  if (!captureVoiceClip(res, false)) {
+  if (!captureVoiceClip(res, useVadAutoStop)) {
     rgbLedWrite(RGB_PIN, BRIGHTNESS, BRIGHTNESS, 0);
     playTone(330.0f, 150, 12000);
     if (res.abortedTooShort) {

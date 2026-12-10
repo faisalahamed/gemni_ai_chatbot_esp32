@@ -78,7 +78,9 @@ String maskApiKey(const String &key) {
 }
 
 bool isValidChatModel(const String &m) {
-  return (m == "gemini-3.5-flash-lite" || m == "gemini-3.5-flash");
+  return (m == "gemini-3.5-flash-lite" ||
+          m == "gemini-3.1-flash-lite" ||
+          m == "gemini-3.5-flash");
 }
 
 bool isValidVoiceName(const String &v) {
@@ -92,23 +94,38 @@ void loadApiConfig() {
   savedVoiceName   = prefs.getString("voice_name", DEFAULT_VOICE_NAME);
   savedTtsEnabled  = prefs.getBool("tts_enabled", true);
   uint8_t vol      = prefs.getUChar("spk_vol", DEFAULT_SPEAKER_VOLUME_PCT);
+  uint8_t wMode    = prefs.getUChar("wake_mode", DEFAULT_WAKE_MODE);
+  savedWakePhrases = prefs.getString("wake_phrases", DEFAULT_WAKE_PHRASES);
   prefs.end();
 
   savedApiKey.trim();
+  savedWakePhrases.trim();
   if (!isValidChatModel(savedChatModel)) savedChatModel = DEFAULT_CHAT_MODEL;
   if (!isValidVoiceName(savedVoiceName)) savedVoiceName = DEFAULT_VOICE_NAME;
   if (vol < 5 || vol > 100) vol = DEFAULT_SPEAKER_VOLUME_PCT;
+  if (wMode > WAKE_MODE_CUSTOM) wMode = DEFAULT_WAKE_MODE;
+  if (savedWakePhrases.length() == 0) savedWakePhrases = DEFAULT_WAKE_PHRASES;
   speakerVolumePct = vol;
+  savedWakeMode    = wMode;
 }
 
-void saveApiConfig(const String &key, const String &model, const String &voice, bool ttsEnabled, uint8_t volPct = speakerVolumePct) {
+void saveApiConfig(const String &key, const String &model, const String &voice, bool ttsEnabled,
+                   uint8_t volPct = speakerVolumePct, uint8_t wakeMode = savedWakeMode,
+                   const String &wakePhrases = savedWakePhrases) {
   if (volPct < 5 || volPct > 100) volPct = DEFAULT_SPEAKER_VOLUME_PCT;
+  if (wakeMode > WAKE_MODE_CUSTOM) wakeMode = DEFAULT_WAKE_MODE;
+  String cleanPhrases = wakePhrases;
+  cleanPhrases.trim();
+  if (cleanPhrases.length() == 0) cleanPhrases = DEFAULT_WAKE_PHRASES;
+
   prefs.begin("api_cfg", false);
   prefs.putString("gemini_key", key);
   prefs.putString("chat_model", model);
   prefs.putString("voice_name", voice);
   prefs.putBool("tts_enabled", ttsEnabled);
   prefs.putUChar("spk_vol", volPct);
+  prefs.putUChar("wake_mode", wakeMode);
+  prefs.putString("wake_phrases", cleanPhrases);
   prefs.end();
 
   savedApiKey      = key;
@@ -116,6 +133,8 @@ void saveApiConfig(const String &key, const String &model, const String &voice, 
   savedVoiceName   = voice;
   savedTtsEnabled  = ttsEnabled;
   speakerVolumePct = volPct;
+  savedWakeMode    = wakeMode;
+  savedWakePhrases = cleanPhrases;
 }
 
 void clearApiConfig() {
@@ -148,7 +167,9 @@ String buildStatusJson() {
   out += "\"model\":\"" + jsonEscape(savedChatModel) + "\",";
   out += "\"voice\":\"" + jsonEscape(savedVoiceName) + "\",";
   out += "\"tts\":" + String(savedTtsEnabled ? "true" : "false") + ",";
-  out += "\"vol\":" + String((int)speakerVolumePct);
+  out += "\"vol\":" + String((int)speakerVolumePct) + ",";
+  out += "\"wakeMode\":" + String((int)savedWakeMode) + ",";
+  out += "\"wakePhrases\":\"" + jsonEscape(savedWakePhrases) + "\"";
   out += "}";
   return out;
 }
@@ -156,6 +177,11 @@ String buildStatusJson() {
 void refreshWiFiScanList() {
   Serial.println("[WiFi] Scanning nearby 2.4 GHz networks...");
   int n = WiFi.scanNetworks(false, false);
+  if (n < 0) {
+    WiFi.scanDelete();
+    delay(120);
+    n = WiFi.scanNetworks(false, false);
+  }
   String html = "";
   if (n <= 0) {
     html = "<div class='empty'>No 2.4 GHz networks found nearby. Click Rescan or type SSID manually.</div>";
@@ -184,17 +210,23 @@ void startSetupPortal(const char *reasonMsg) {
     lastWifiNotice = reasonMsg;
   }
   if (!apPortalActive) {
+    // Stop any active STA connect/channel-hop so SoftAP & scan stay rock-solid
+    if (wifiConnecting || WiFi.status() != WL_CONNECTED) {
+      wifiConnecting = false;
+      WiFi.disconnect(false);
+      delay(50);
+    }
     WiFi.mode(WIFI_AP_STA);
     IPAddress apIP(192, 168, 4, 1);
     IPAddress netMsk(255, 255, 255, 0);
     WiFi.softAPConfig(apIP, apIP, netMsk);
-    WiFi.softAP(SETUP_AP_SSID);
-    delay(100);
+    bool apOk = WiFi.softAP(SETUP_AP_SSID, nullptr, 1);
+    delay(120);
     dnsServer.start(DNS_PORT, "*", apIP);
     apPortalActive = true;
 
     Serial.println("\n=============================================");
-    Serial.printf("[WiFi] Setup Hotspot Started: %s\n", SETUP_AP_SSID);
+    Serial.printf("[WiFi] Setup Hotspot %s: %s\n", apOk ? "Started" : "FAILED", SETUP_AP_SSID);
     Serial.printf("[WiFi] Open in browser:       http://%s\n", WiFi.softAPIP().toString().c_str());
     Serial.println("=============================================\n");
   }
@@ -290,7 +322,8 @@ String buildPortalHtml() {
   } else {
     page += "API Key: <span class='warn'>Not Set</span><br>";
   }
-  page += "Model: <b>" + htmlEscape(savedChatModel) + "</b> | Voice: <b>" + htmlEscape(savedVoiceName) + "</b> | TTS: <b>" + String(savedTtsEnabled ? "ON" : "OFF") + "</b>";
+  page += "Model: <b>" + htmlEscape(savedChatModel) + "</b> | Voice: <b>" + htmlEscape(savedVoiceName) + "</b> | TTS: <b>" + String(savedTtsEnabled ? "ON" : "OFF") + "</b><br>";
+  page += "Wake Word: <b>" + String(savedWakeMode == WAKE_MODE_HIESP ? "Hi ESP (WakeNet9)" : (savedWakeMode == WAKE_MODE_CUSTOM ? htmlEscape(savedWakePhrases) : String("OFF (Button Only)"))) + "</b>";
   page += "</div>";
 
   page += "<div style='display:flex;justify-content:space-between;align-items:center'>";
@@ -320,7 +353,8 @@ String buildPortalHtml() {
 
   page += "<label for='model'>Chat Model</label>";
   page += "<select id='model' name='model'>";
-  page += String("<option value='gemini-3.5-flash-lite'") + (savedChatModel == "gemini-3.5-flash-lite" ? " selected" : "") + ">gemini-3.5-flash-lite (Fast / Best Free Quota - Default)</option>";
+  page += String("<option value='gemini-3.1-flash-lite'") + (savedChatModel == "gemini-3.1-flash-lite" ? " selected" : "") + ">gemini-3.1-flash-lite (Default)</option>";
+  page += String("<option value='gemini-3.5-flash-lite'") + (savedChatModel == "gemini-3.5-flash-lite" ? " selected" : "") + ">gemini-3.5-flash-lite (Fast / Best Free Quota)</option>";
   page += String("<option value='gemini-3.5-flash'") + (savedChatModel == "gemini-3.5-flash" ? " selected" : "") + ">gemini-3.5-flash (Balanced / Smarter)</option>";
   page += "</select>";
 
@@ -341,6 +375,20 @@ String buildPortalHtml() {
     page += "<option value='" + String((int)v) + "'" + (speakerVolumePct == v ? " selected" : "") + ">" + String((int)v) + "%</option>";
   }
   page += "</select>";
+
+  page += "<hr class='div'><h2>Hands-Free Wake Word</h2>";
+  page += "<label for='wakeMode'>Wake Activation Mode</label>";
+  page += "<select id='wakeMode' name='wakeMode' onchange='toggleWakeBox()'>";
+  page += String("<option value='0'") + (savedWakeMode == WAKE_MODE_OFF ? " selected" : "") + ">Off (BOOT Button Only)</option>";
+  page += String("<option value='1'") + (savedWakeMode == WAKE_MODE_HIESP ? " selected" : "") + ">Built-in \"Hi ESP\" (WakeNet9 - Best Accuracy)</option>";
+  page += String("<option value='2'") + (savedWakeMode == WAKE_MODE_CUSTOM ? " selected" : "") + ">Custom English Phrase(s) (MultiNet7)</option>";
+  page += "</select>";
+
+  page += "<div id='wakePhraseBox' style='" + String(savedWakeMode == WAKE_MODE_CUSTOM ? "" : "display:none") + "'>";
+  page += "<label for='wakePhrases'>Custom Wake Phrase(s)</label>";
+  page += "<input id='wakePhrases' name='wakePhrases' type='text' maxlength='120' placeholder='Hey Jarvis, Jarvis' value=\"" + htmlEscape(savedWakePhrases) + "\">";
+  page += "<p class='sub' style='margin:6px 0 0'>Comma-separated (max 4). Use 2-4 syllable English phrases for best accuracy.</p>";
+  page += "</div>";
 
   page += "<button id='saveBtn' class='btn btn-primary' type='submit'>Save Settings</button></form>";
 
@@ -364,7 +412,9 @@ String buildPortalHtml() {
   page += "else if(st.connecting){h+=\"Wi-Fi: <span class='warn'>Connecting to \"+esc(st.ssid)+\"...</span><br>Setup IP: <b>\"+esc(st.apIp||'0.0.0.0')+\"</b><br>\";}";
   page += "else{h+=\"Wi-Fi: <span class='warn'>Setup Hotspot (" + String(SETUP_AP_SSID) + ")</span><br>Setup IP: <b>\"+esc(st.apIp||'192.168.4.1')+\"</b><br>\";}";
   page += "h+=st.apiConfigured?\"API Key: <span class='ok'>Configured (\"+esc(st.apiMasked)+\")</span><br>\":\"API Key: <span class='warn'>Not Set</span><br>\";";
-  page += "h+=\"Model: <b>\"+esc(st.model)+\"</b> | Voice: <b>\"+esc(st.voice)+\"</b> | TTS: <b>\"+(st.tts?'ON':'OFF')+\"</b>\";";
+  page += "h+=\"Model: <b>\"+esc(st.model)+\"</b> | Voice: <b>\"+esc(st.voice)+\"</b> | TTS: <b>\"+(st.tts?'ON':'OFF')+\"</b><br>\";";
+  page += "var wm=st.wakeMode===1?'Hi ESP (WakeNet9)':(st.wakeMode===2?esc(st.wakePhrases):'OFF (Button Only)');";
+  page += "h+=\"Wake Word: <b>\"+wm+\"</b>\";";
   page += "document.getElementById('statusBox').innerHTML=h;";
   page += "document.getElementById('clearWifiBtn').style.display=st.hasSavedWifi?'block':'none';";
   page += "document.getElementById('clearApiBtn').style.display=st.apiConfigured?'block':'none';";
@@ -381,9 +431,10 @@ String buildPortalHtml() {
   page += "req('GET','/api/scan',null,10000,function(ok,txt){if(ok)document.getElementById('netList').innerHTML=txt;b.disabled=false;b.innerHTML='&#x21bb; Rescan';});}";
   page += "function clearItem(url,q){if(!confirm(q))return;req('POST',url,'ajax=1',6000,function(ok,txt){if(!ok){showMsg('Request failed.',false);return;}";
   page += "try{var d=JSON.parse(txt);if(d.status)renderStatus(d.status);showMsg(esc(d.message||'Cleared.'),true);}catch(e){showMsg('Cleared.',true);}});}" ;
+  page += "function toggleWakeBox(){document.getElementById('wakePhraseBox').style.display=(document.getElementById('wakeMode').value==='2')?'block':'none';}";
   page += "document.getElementById('setupForm').onsubmit=function(e){if(e&&e.preventDefault)e.preventDefault();";
   page += "var btn=document.getElementById('saveBtn');btn.disabled=true;btn.innerHTML='Saving...';";
-  page += "var kv=['ajax=1','ssid='+encodeURIComponent(document.getElementById('ssid').value),'pass='+encodeURIComponent(document.getElementById('pass').value),'apikey='+encodeURIComponent(document.getElementById('apikey').value),'model='+encodeURIComponent(document.getElementById('model').value),'voice='+encodeURIComponent(document.getElementById('voice').value),'vol='+encodeURIComponent(document.getElementById('vol').value)];";
+  page += "var kv=['ajax=1','ssid='+encodeURIComponent(document.getElementById('ssid').value),'pass='+encodeURIComponent(document.getElementById('pass').value),'apikey='+encodeURIComponent(document.getElementById('apikey').value),'model='+encodeURIComponent(document.getElementById('model').value),'voice='+encodeURIComponent(document.getElementById('voice').value),'vol='+encodeURIComponent(document.getElementById('vol').value),'wakeMode='+encodeURIComponent(document.getElementById('wakeMode').value),'wakePhrases='+encodeURIComponent(document.getElementById('wakePhrases').value)];";
   page += "if(document.getElementById('openNet').checked)kv.push('openNet=1');";
   page += "if(document.getElementById('tts').checked)kv.push('tts=1');";
   page += "req('POST','/save',kv.join('&'),8000,function(ok,txt){";
@@ -424,6 +475,13 @@ void setupWebServerRoutes() {
     if (volArg < 5 || volArg > 100) volArg = DEFAULT_SPEAKER_VOLUME_PCT;
     uint8_t volPct = (uint8_t)volArg;
 
+    int wmArg    = webServer.hasArg("wakeMode") ? webServer.arg("wakeMode").toInt() : (int)savedWakeMode;
+    if (wmArg < WAKE_MODE_OFF || wmArg > WAKE_MODE_CUSTOM) wmArg = DEFAULT_WAKE_MODE;
+    uint8_t wMode = (uint8_t)wmArg;
+    String wPhrases = webServer.hasArg("wakePhrases") ? webServer.arg("wakePhrases") : savedWakePhrases;
+    wPhrases.trim();
+    if (wPhrases.length() == 0) wPhrases = DEFAULT_WAKE_PHRASES;
+
     ssid.trim();
     key.trim();
     model.trim();
@@ -441,10 +499,12 @@ void setupWebServerRoutes() {
                       (model != savedChatModel) ||
                       (voice != savedVoiceName) ||
                       (tts != savedTtsEnabled) ||
-                      (volPct != speakerVolumePct);
+                      (volPct != speakerVolumePct) ||
+                      (wMode != savedWakeMode) ||
+                      (wPhrases != savedWakePhrases);
 
     if (apiChanged) {
-      saveApiConfig(finalKey, model, voice, tts, volPct);
+      saveApiConfig(finalKey, model, voice, tts, volPct, wMode, wPhrases);
       Serial.printf("[API] Saved config: Key=%s | Model=%s | Voice=%s | TTS=%s | Vol=%u%%\n",
                     savedApiKey.length() > 0 ? maskApiKey(savedApiKey).c_str() : "NONE",
                     savedChatModel.c_str(),
@@ -609,7 +669,7 @@ void triggerWiFiSetupMode() {
   playTone(783.99f, 90, 12000);
   playTone(1046.50f, 120, 12000);
   drawStatusMessage("CONFIG: WiFi & API", "Starting...", "Scanning Wi-Fi...");
-  refreshWiFiScanList();
+  cachedScanHtml = "";
   startSetupPortal("Config mode active. Set Wi-Fi and Gemini API settings below.");
   drawConfigModeScreen();
   updateStatusLed(true);

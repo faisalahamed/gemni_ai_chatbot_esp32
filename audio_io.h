@@ -52,6 +52,11 @@ void playStartupChime() {
   playTone(783.99f, 220, 15000); // G5
 }
 
+void playWakeChime() {
+  playTone(1046.50f, 75, 13000); // C6
+  playTone(1318.51f, 95, 13000); // E6
+}
+
 void playPcm16Mono(const int16_t *samples, size_t count) {
   if (!spkInitOk || !samples || count == 0)
     return;
@@ -319,6 +324,12 @@ bool captureVoiceClip(VoiceCaptureResult &res, bool enableVadAutoStop = false) {
       break;
     }
 
+    if (enableVadAutoStop && !res.speechDetected &&
+        audioMs >= WAKE_NO_SPEECH_TIMEOUT_MS) {
+      res.stoppedEarly = true;
+      break;
+    }
+
     if (audioMs >= 350 && digitalRead(BOOT_BTN_PIN) == LOW) {
       delay(25);
       if (digitalRead(BOOT_BTN_PIN) == LOW) {
@@ -331,7 +342,9 @@ bool captureVoiceClip(VoiceCaptureResult &res, bool enableVadAutoStop = false) {
   }
 
 #if !MIC_ALWAYS_LISTEN
-  stopMicInput();
+  if (!wakeEngineRunning) {
+    stopMicInput();
+  }
 #endif
 
   res.durationMs = (uint32_t)((res.samples * 1000ULL) / SAMPLE_RATE);

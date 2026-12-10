@@ -25,10 +25,11 @@
 #include "audio_io.h"
 #include "storage_portal.h"
 #include "gemini_client.h"
+#include "wake_word.h"
 
 // Common entry point for both BOOT short-press (Stages 0-6) and Wake-Word (Stage 7)
-void onVoiceTrigger() {
-  runVoiceToGemini();
+void onVoiceTrigger(bool useVadAutoStop = false) {
+  runVoiceToGemini(useVadAutoStop);
 }
 
 void setup() {
@@ -119,19 +120,25 @@ void setup() {
   setupWebServerRoutes();
   updateStatusLed(true);
 
-  Serial.println("  Controls: Short BOOT = Ask Gemini | Hold BOOT 3s ('w') = Config | 'h' = Help");
+  if (!apPortalActive && savedWakeMode != WAKE_MODE_OFF) {
+    initWakeWord();
+  }
+
+  Serial.println("  Controls: Short BOOT / Wake Word = Ask Gemini | Hold BOOT 3s ('w') = Config | 'h' = Help");
 }
 
 void printHelpMenu() {
   Serial.println("\n============= CONTROLS & CONFIG =============");
+  Serial.println("  Wake Word    : Say wake phrase (default: \"Hey Jarvis\" / \"Jarvis\")");
   Serial.println("  BOOT Short   : Ask Gemini (press again to stop early)");
   Serial.println("  BOOT Hold 3s : Open/Exit Wi-Fi & API Config Mode");
   Serial.println("  't' : Gemini text ping | 'v' : Gemini TTS test");
   Serial.println("  'r' : Local mic->spk   | 'c' : Clear chat memory");
-  Serial.println("  's' : Current status   | 'w' : Config AP | 'b' : Chime | '+'/'-' : Vol");
-  Serial.printf("  Config -> Model:%s | Voice:%s | TTS:%s | Vol:%u%%\n",
+  Serial.println("  'k' : Pause/Resume wake| 'm' : Switch Hi ESP <-> Custom | 's' : Status | 'w' : Config | 'b' : Chime | '+'/'-' : Vol");
+  Serial.printf("  Config -> Model:%s | Voice:%s | TTS:%s | Vol:%u%% | Wake:%s (%s)\n",
                 savedChatModel.c_str(), savedVoiceName.c_str(),
-                savedTtsEnabled ? "ON" : "OFF", (unsigned)speakerVolumePct);
+                savedTtsEnabled ? "ON" : "OFF", (unsigned)speakerVolumePct,
+                wakeModeShortName(), savedWakePhrases.c_str());
   Serial.printf("  Memory -> FreeHeap:%u B (Min:%u B) | FreePSRAM:%u B | Turns:%lu\n",
                 (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(),
                 (unsigned)ESP.getFreePsram(), (unsigned long)totalVoiceTurns);
@@ -142,21 +149,24 @@ void printCurrentStatus() {
   String wifiInfo = (WiFi.status() == WL_CONNECTED)
                       ? WiFi.localIP().toString()
                       : (apPortalActive ? String("AP:192.168.4.1") : String("Connecting"));
+  const char *wakeState = !wakeEngineRunning ? "OFF" : (wakeEnginePaused ? "PAUSED" : wakeModeShortName());
 #if MIC_ALWAYS_LISTEN
-  Serial.printf("Status | WiFi:%s | OLED:%s | MIC:%s (Ch:%s, Vol:%3d%%) | SPK:%s | API:%s\n",
+  Serial.printf("Status | WiFi:%s | OLED:%s | MIC:%s (Ch:%s, Vol:%3d%%) | SPK:%s | API:%s | WAKE:%s\n",
                 wifiInfo.c_str(),
                 oledOk ? "OK" : "FAIL",
                 micSignalAlive ? "OK" : "CHECK_WIRES",
                 micChannelNote,
                 micLevelPct,
                 spkInitOk ? "OK" : "FAIL",
-                savedApiKey.length() > 0 ? "SET" : "NONE");
+                savedApiKey.length() > 0 ? "SET" : "NONE",
+                wakeState);
 #else
-  Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s | API:%s\n",
+  Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s | API:%s | WAKE:%s\n",
                 wifiInfo.c_str(),
                 oledOk ? "OK" : "FAIL",
                 spkInitOk ? "OK" : "FAIL",
-                savedApiKey.length() > 0 ? "SET" : "NONE");
+                savedApiKey.length() > 0 ? "SET" : "NONE",
+                wakeState);
 #endif
 }
 
@@ -173,14 +183,48 @@ void loop() {
       Serial.println(">>> Playing Speaker Test Chime... <<<");
       playStartupChime();
     } else if (cmd == 'r' || cmd == 'R') {
+      pauseWakeWord();
       runRecordAndPlaybackTest();
       restoreRgbState();
+      delay(WAKE_POST_SPEAK_COOLDOWN_MS);
+      resumeWakeWord();
     } else if (cmd == 't' || cmd == 'T') {
+      pauseWakeWord();
       runGeminiPingTest();
       restoreRgbState();
+      resumeWakeWord();
     } else if (cmd == 'v' || cmd == 'V') {
+      pauseWakeWord();
       runGeminiTtsTest();
       restoreRgbState();
+      delay(WAKE_POST_SPEAK_COOLDOWN_MS);
+      resumeWakeWord();
+    } else if (cmd == 'k' || cmd == 'K') {
+      if (!wakeEngineRunning) {
+        if (savedWakeMode == WAKE_MODE_OFF) {
+          Serial.println("[WAKE] Wake word is OFF in Web Portal.");
+        } else {
+          initWakeWord();
+        }
+      } else if (wakeEnginePaused) {
+        resumeWakeWord();
+      } else {
+        pauseWakeWord();
+        Serial.println("[WAKE] Paused by Serial ('k').");
+      }
+    } else if (cmd == 'm' || cmd == 'M') {
+      uint8_t nextMode = (savedWakeMode == WAKE_MODE_HIESP) ? WAKE_MODE_CUSTOM : WAKE_MODE_HIESP;
+      saveApiConfig(savedApiKey, savedChatModel, savedVoiceName, savedTtsEnabled,
+                    speakerVolumePct, nextMode, savedWakePhrases);
+      if (wakeEngineRunning) {
+        pauseWakeWord();
+        sr_set_mode(nextMode == WAKE_MODE_HIESP ? SR_MODE_WAKEWORD : SR_MODE_COMMAND);
+        resumeWakeWord();
+      } else if (!apPortalActive) {
+        initWakeWord();
+      }
+      Serial.printf("[WAKE] Switched mode to: %s\n",
+                    nextMode == WAKE_MODE_HIESP ? "Hi ESP (WakeNet9)" : savedWakePhrases.c_str());
     } else if (cmd == 'c' || cmd == 'C') {
       clearChatHistory();
       Serial.println("[CHAT] Conversation history cleared.");
@@ -201,8 +245,22 @@ void loop() {
       Serial.printf("[SPK] Volume: %u%%\n", (unsigned)speakerVolumePct);
       playTone(523.25f, 80, 12000);
     } else if (cmd == 'w' || cmd == 'W') {
+      stopWakeWord();
       triggerWiFiSetupMode();
     }
+  }
+
+  // 2b. Hands-free Wake Word Trigger (Stage 7)
+  if (wakeTriggered && !apPortalActive) {
+    String matched = getActiveWakeLabel();
+    wakeTriggered = false;
+    Serial.printf("\n[WAKE] Triggered by \"%s\"!\n", matched.c_str());
+    pauseWakeWord();
+    playWakeChime();
+    onVoiceTrigger(true);
+    restoreRgbState();
+    delay(WAKE_POST_SPEAK_COOLDOWN_MS);
+    resumeWakeWord();
   }
 
   // 3. Hot-plug retry for OLED every 3 seconds if disconnected at boot
@@ -244,7 +302,9 @@ void loop() {
             stopSetupPortal();
             playTone(659.25f, 90, 12000);
             drawLiveDashboard();
+            if (savedWakeMode != WAKE_MODE_OFF) initWakeWord();
           } else {
+            stopWakeWord();
             triggerWiFiSetupMode();
           }
           while (digitalRead(BOOT_BTN_PIN) == LOW) delay(10);
@@ -259,11 +319,15 @@ void loop() {
             stopSetupPortal();
             playTone(659.25f, 90, 12000);
             drawLiveDashboard();
+            if (savedWakeMode != WAKE_MODE_OFF) initWakeWord();
           } else {
             drawConfigModeScreen();
           }
         } else {
-          onVoiceTrigger();
+          pauseWakeWord();
+          onVoiceTrigger(false);
+          delay(WAKE_POST_SPEAK_COOLDOWN_MS);
+          resumeWakeWord();
         }
       }
       restoreRgbState();
@@ -295,7 +359,8 @@ void loop() {
     String curStatus = "WiFi:" + wifiInfo +
                        " | OLED:" + String(oledOk ? "OK" : "FAIL") +
                        " | SPK:" + String(spkInitOk ? "OK" : "FAIL") +
-                       " | API:" + String(savedApiKey.length() > 0 ? "SET" : "NONE");
+                       " | API:" + String(savedApiKey.length() > 0 ? "SET" : "NONE") +
+                       " | WAKE:" + String(!wakeEngineRunning ? "OFF" : (wakeEnginePaused ? "PAUSED" : wakeModeShortName()));
     if (curStatus != lastPrintedStatus) {
       lastPrintedStatus = curStatus;
       printCurrentStatus();

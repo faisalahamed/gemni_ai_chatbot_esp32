@@ -53,7 +53,7 @@ const uint8_t RGB_PIN = 48;
 #endif
 
 // ==================== GEMINI API DEFAULTS ==============
-#define DEFAULT_CHAT_MODEL "gemini-3.5-flash-lite"
+#define DEFAULT_CHAT_MODEL "gemini-3.1-flash-lite"
 #define DEFAULT_TTS_MODEL  "gemini-3.8-flash-lite-tts"
 #define DEFAULT_VOICE_NAME "Kore"
 
@@ -69,7 +69,17 @@ const uint8_t RGB_PIN = 48;
 #define MIC_ALWAYS_LISTEN                                                      \
   0 // Set to 1 to re-enable continuous live mic listening & VU meter
 #define WAKE_WORD_ENABLED                                                      \
-  0 // Reserved for Stage 7 (ESP_SR offline wake-word activation)
+  1 // Stage 7: ESP_SR offline wake-word activation (requires esp_sr_16 partition)
+
+enum WakeMode : uint8_t {
+  WAKE_MODE_OFF = 0,
+  WAKE_MODE_HIESP = 1,  // Built-in WakeNet9 neural wake word ("Hi ESP")
+  WAKE_MODE_CUSTOM = 2  // MultiNet7 custom English phrase(s) ("Hey Jarvis")
+};
+#define DEFAULT_WAKE_MODE WAKE_MODE_CUSTOM
+#define DEFAULT_WAKE_PHRASES "Hey Jarvis, Jarvis"
+#define WAKE_POST_SPEAK_COOLDOWN_MS 350UL
+#define WAKE_NO_SPEECH_TIMEOUT_MS 3200UL
 const size_t REC_SAMPLES = (size_t)(SAMPLE_RATE * REC_SECONDS);
 uint32_t activeRecSampleRate = SAMPLE_RATE;
 uint8_t speakerVolumePct = DEFAULT_SPEAKER_VOLUME_PCT;
@@ -113,13 +123,22 @@ uint32_t pendingRebootMs = 0;
 uint32_t lastWifiRetryMs = 0;
 uint32_t apShutdownAtMs = 0;
 
-// ==================== API RUNTIME STATE ==================
+// ==================== API & WAKE RUNTIME STATE ===========
 String savedApiKey = "";
 String savedChatModel = DEFAULT_CHAT_MODEL;
 String savedVoiceName = DEFAULT_VOICE_NAME;
 bool savedTtsEnabled = true;
+uint8_t savedWakeMode = DEFAULT_WAKE_MODE;
+String savedWakePhrases = DEFAULT_WAKE_PHRASES;
 String lastApiNotice = "";
 uint32_t totalVoiceTurns = 0;
+
+bool wakeEngineRunning = false;
+bool wakeEnginePaused = false;
+volatile bool wakeTriggered = false;
+volatile bool wakeFeedPaused = false;
+volatile bool wakeFeedInFlight = false;
+String wakeLastMatched = "";
 
 // ==================== STATUS LED STATE ===================
 const uint8_t BRIGHTNESS = 48;

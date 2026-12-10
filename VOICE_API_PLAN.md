@@ -214,14 +214,14 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
   ```
 
 ### Tasks
-- [ ] Create `wake_word.h` wrapping `ESP_SR.onEvent(...)` + `ESP_SR.begin(i2sMic, ..., SR_CHANNELS_MONO, SR_MODE_WAKEWORD, "M")`.
-- [ ] Wire `SR_EVENT_WAKEWORD` to call `onVoiceTrigger()` (the exact same hook used by `BOOT` short-press).
-- [ ] Add clean audio-ownership handoff around each voice turn:
-  1. Pause/stop `ESP_SR` on wake word → play short wake chime (`playTone(...)`) → show `"LISTENING..."`.
-  2. Record user's question using **VAD silence auto-stop** (stop automatically after ~1.2s of silence following speech, up to 6s max).
+- [x] Create `wake_word.h` wrapping `ESP_SR` (`sr_start` with custom `readMicSamples16` feed callback, supporting both WakeNet9 `"Hi ESP"` and MultiNet7 custom English phrases like `"Hey Jarvis, Jarvis"`).
+- [x] Wire `SR_EVENT_WAKEWORD` / `SR_EVENT_COMMAND` to trigger `onVoiceTrigger(true)` (the exact same hook used by `BOOT` short-press, with VAD auto-stop).
+- [x] Add clean audio-ownership handoff around each voice turn:
+  1. Pause `ESP_SR` on wake word → play short wake chime (`playWakeChime()`) → show `"VOICE RECORDING"`.
+  2. Record user's question using **VAD silence auto-stop** (stop automatically after ~1.2s of silence following speech, up to 5s max, or 3.2s no-speech timeout).
   3. Keep `ESP_SR` paused during Gemini API calls and MAX98357A speaker playback (prevents speaker audio from re-triggering the mic!).
-  4. Resume `ESP_SR` wake-word listening after playback finishes.
-- [ ] Add a **`Hands-Free Wake Word` toggle** in the Web Portal (`"wake_enabled"` in `"api_cfg"`) and `WAKE_WORD_ENABLED` build flag so you can switch between button-only and hands-free modes anytime.
+  4. Resume `ESP_SR` wake-word listening after a 350ms post-playback cooldown.
+- [x] Add **Wake Activation Mode** (`Off` / `"Hi ESP"` / `Custom English Phrase(s)`) + **Custom Wake Phrase(s)** input in the Web Portal (`wake_mode` / `wake_phrases` in `"api_cfg"`) and `WAKE_WORD_ENABLED` build flag.
 
 ### Stage 7 Verification
 - [ ] Compile and flash with `PartitionScheme=esp_sr_16`.

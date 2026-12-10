@@ -536,7 +536,17 @@ void drawLiveDashboard() {
   display.drawFastVLine(peakX, 26, 8, SH110X_WHITE);
 #else
   display.setCursor(0, 14);
-  display.print("MIC: OFF (Standby)");
+  if (wakeEngineRunning) {
+    if (wakeEnginePaused) {
+      display.print("WAKE: PAUSED");
+    } else if (savedWakeMode == WAKE_MODE_HIESP) {
+      display.print("WAKE: \"Hi ESP\"");
+    } else {
+      display.print("WAKE: Custom Ready");
+    }
+  } else {
+    display.print("MIC: OFF (Standby)");
+  }
   display.setCursor(0, 27);
   if (savedApiKey.length() == 0) {
     if (WiFi.status() == WL_CONNECTED) {
