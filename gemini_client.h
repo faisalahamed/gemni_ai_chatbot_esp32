@@ -993,10 +993,12 @@ bool speakGeminiReply(const String &replyText, String &outErr) {
   String usedModel = DEFAULT_TTS_MODEL;
 
   // Remember 404/429 per boot so subsequent turns skip directly to working fallback
-  static bool skipPrimaryTts = false;
   static bool skipFallback25Tts = false;
   bool ok = false;
 
+  // Commented out gemini-3.8-flash-lite-tts for now (user requested skip)
+  /*
+  static bool skipPrimaryTts = false;
   if (!skipPrimaryTts) {
     ok = fetchGeminiTtsPcm(usedModel, replyText, savedVoiceName,
                            pcmBuf, pcmCap, pcmLen, sampleRate, httpCode, outErr);
@@ -1006,8 +1008,9 @@ bool speakGeminiReply(const String &replyText, String &outErr) {
                     usedModel.c_str(), httpCode);
     }
   }
+  */
 
-  if (!ok && !skipFallback25Tts && (skipPrimaryTts || httpCode == 404 || httpCode == 429)) {
+  if (!ok && !skipFallback25Tts) {
     usedModel = "gemini-2.5-flash-preview-tts";
     ok = fetchGeminiTtsPcm(usedModel, replyText, savedVoiceName,
                            pcmBuf, pcmCap, pcmLen, sampleRate, httpCode, outErr);
@@ -1199,8 +1202,10 @@ void runVoiceToGemini(bool useVadAutoStop = false) {
     if (willSpeak) {
       String ttsErr;
       if (!speakGeminiReply(reply, ttsErr)) {
-        if (ttsErr.startsWith("HTTP 429")) {
-          Serial.println("[TTS] Daily TTS quota reached (429) — showing reply on OLED.");
+        if (ttsErr.startsWith("HTTP 429") || ttsErr.startsWith("Groq HTTP 429")) {
+          Serial.println("[TTS] All TTS quotas finished (429) — showing reply on OLED.");
+          drawStatusMessage("TTS QUOTA", "FINISHED", "Showing text reply");
+          delay(1200);
         } else {
           Serial.printf("[TTS] Skipped/Fallback to OLED: %s\n", ttsErr.c_str());
         }
@@ -1225,8 +1230,12 @@ void runVoiceToGemini(bool useVadAutoStop = false) {
     rgbLedWrite(RGB_PIN, BRIGHTNESS, BRIGHTNESS, 0);
     playTone(330.0f, 150, 12000);
     Serial.printf("[API] ERROR (%lu ms): %s\n", (unsigned long)dt, err.c_str());
-    String errPreview = err.length() > 21 ? err.substring(0, 21) : err;
-    drawStatusMessage("GEMINI ERROR", "FAILED", errPreview.c_str());
+    if (err.startsWith("HTTP 429")) {
+      drawStatusMessage("QUOTA FINISHED", "API LIMIT", "Try again later");
+    } else {
+      String errPreview = err.length() > 21 ? err.substring(0, 21) : err;
+      drawStatusMessage("GEMINI ERROR", "FAILED", errPreview.c_str());
+    }
     delay(2500);
   }
 }
