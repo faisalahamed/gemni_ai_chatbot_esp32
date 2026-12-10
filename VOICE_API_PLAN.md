@@ -83,9 +83,9 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
 - [x] Add `API:SET` / `API:NONE` to the 1-second Serial status log and an OLED prompt if Wi-Fi is online but no API key is saved yet.
 
 ### Stage 1 Verification
-- [ ] Open `http://<ESP-LAN-IP>/` (or `http://192.168.4.1`), save a test API key, model, and voice.
-- [ ] Press `RST` on the ESP32-S3, reload the webpage, and confirm settings persist with the key masked.
-- [ ] Test **Clear API Key** and confirm status returns to `Not set`.
+- [x] Open `http://<ESP-LAN-IP>/` (or `http://192.168.4.1`), save a test API key, model, and voice.
+- [x] Press `RST` on the ESP32-S3, reload the webpage, and confirm settings persist with the key masked.
+- [x] Test **Clear API Key** and confirm status returns to `Not set`.
 
 ---
 
@@ -94,14 +94,14 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
 **Goal:** Upgrade mic recording in `audio_io.h` to capture up to 5 seconds of clean 16 kHz audio on demand, skip empty/accidental taps, wrap with a 44-byte WAV header, and Base64-encode into PSRAM.
 
 ### Tasks
-- [ ] Increase `REC_SECONDS` in `board_config.h` to `5.0f` (`80,000` samples = `160 KB` allocated in PSRAM via `ps_malloc`).
-- [ ] Upgrade recording in `audio_io.h`:
+- [x] Increase `REC_SECONDS` in `board_config.h` to `5.0f` (`80,000` samples = `160 KB` allocated in PSRAM via `ps_malloc`).
+- [x] Upgrade recording in `audio_io.h`:
   - Show live OLED progress (`Listening... 3.2s`) and allow pressing `BOOT` again to stop recording early.
   - Compute RMS/peak energy and sample count; abort cleanly on accidental quick taps (`< 0.4s`) or silence instead of calling the API.
   - Keep a reusable VAD helper (`isSpeechFrame` / trailing-silence counter) ready for hands-free auto-stop in Stage 7.
-- [ ] Implement `buildWavHeader(uint8_t *hdr44, uint32_t pcmBytes, uint32_t sampleRate)` for standard RIFF/WAVE PCM (`16000 Hz`, `16-bit`, `1` channel).
-- [ ] Build `[44-byte WAV header + PCM]` in PSRAM and implement `encodeWavToBase64Psram(...)` using `#include <mbedtls/base64.h>` (~215 KB output buffer in PSRAM).
-- [ ] Keep Serial `'r'` mapped to local mic-to-speaker loopback (`record -> play locally`) for hardware testing.
+- [x] Implement `buildWavHeader(uint8_t *hdr44, uint32_t pcmBytes, uint32_t sampleRate)` for standard RIFF/WAVE PCM (`16000 Hz`, `16-bit`, `1` channel).
+- [x] Build `[44-byte WAV header + PCM]` in PSRAM and implement `encodeWavToBase64Psram(...)` using `#include <mbedtls/base64.h>` (~215 KB output buffer in PSRAM).
+- [x] Keep Serial `'r'` mapped to local mic-to-speaker loopback (`record -> play locally`) for hardware testing.
 
 ### Stage 2 Verification
 - [ ] Trigger a recording, speak a 3–5 second question (and test stopping early with `BOOT`).

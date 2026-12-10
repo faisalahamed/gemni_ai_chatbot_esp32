@@ -10,6 +10,7 @@
 #include <WiFi.h>
 #include <Wire.h>
 #include <math.h>
+#include <mbedtls/base64.h>
 
 // ==================== WIFI CONFIGURATION =================
 // Optional hardcoded fallback credentials (used if no Wi-Fi is saved in NVS flash yet)
@@ -54,7 +55,12 @@ const uint8_t RGB_PIN = 48;
 
 // ==================== AUDIO & FEATURE FLAGS ==============
 #define SAMPLE_RATE                16000
-#define REC_SECONDS                2.5f
+#define REC_SECONDS                5.0f
+#define WAV_HEADER_SIZE            44
+#define MIN_REC_MS                 400UL
+#define VAD_SPEECH_RMS_THRESHOLD   350
+#define MIN_SPEECH_PEAK            600
+#define VAD_TRAILING_SILENCE_MS    1200UL
 #define DEFAULT_SPEAKER_VOLUME_PCT 20 // 0..100% output gain for MAX98357A
 #define MIC_ALWAYS_LISTEN          0  // Set to 1 to re-enable continuous live mic listening & VU meter
 #define WAKE_WORD_ENABLED          0  // Reserved for Stage 7 (ESP_SR offline wake-word activation)
@@ -79,6 +85,7 @@ uint8_t activeAddr = 0x3C;
 bool micInitOk    = false;
 bool micActive    = false;
 bool spkInitOk    = false;
+uint8_t *wavBuffer = nullptr;
 int16_t *recBuffer = nullptr;
 
 // ==================== WIFI RUNTIME STATE =================

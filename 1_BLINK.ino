@@ -26,7 +26,7 @@
 
 // Common entry point for both BOOT short-press (Stages 0-6) and Wake-Word (Stage 7)
 void onVoiceTrigger() {
-  runRecordAndPlaybackTest();
+  runVoiceWavPackageTest();
 }
 
 void setup() {
@@ -48,9 +48,21 @@ void setup() {
   Serial.println("  ESP32-S3 N16R8 Audio + OLED + Wi-Fi Portal");
   Serial.println("=============================================");
 
-  recBuffer = (int16_t *)ps_malloc(REC_SAMPLES * sizeof(int16_t));
-  if (!recBuffer) {
-    recBuffer = (int16_t *)malloc(REC_SAMPLES * sizeof(int16_t));
+  const size_t wavBufBytes = WAV_HEADER_SIZE + (REC_SAMPLES * sizeof(int16_t));
+  wavBuffer = (uint8_t *)ps_malloc(wavBufBytes);
+  if (!wavBuffer) {
+    wavBuffer = (uint8_t *)malloc(wavBufBytes);
+  }
+  if (wavBuffer) {
+    recBuffer = (int16_t *)(wavBuffer + WAV_HEADER_SIZE);
+  }
+  Serial.printf("[MEM]  PSRAM:%s | Free Heap: %u B | Free PSRAM: %u B | WavBuf: %u KB\n",
+                psramFound() ? "OK" : "OFF",
+                (unsigned)ESP.getFreeHeap(),
+                (unsigned)ESP.getFreePsram(),
+                wavBuffer ? (unsigned)(wavBufBytes / 1024) : 0U);
+  if (!psramFound()) {
+    Serial.println("[MEM] WARNING: PSRAM NOT ENABLED! In Arduino IDE set: Tools -> PSRAM -> \"OPI PSRAM\"");
   }
 
   // 1. Auto-scan & Initialize SH1106G OLED

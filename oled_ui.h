@@ -83,6 +83,37 @@ void drawStatusMessage(const char *title, const char *line1, const char *line2) 
   display.display();
 }
 
+void drawRecordingScreen(uint32_t elapsedMs, uint32_t maxMs, int levelPct) {
+  if (!oledOk) return;
+  if (maxMs == 0) maxMs = 1;
+  if (elapsedMs > maxMs) elapsedMs = maxMs;
+
+  display.clearDisplay();
+  display.setTextColor(SH110X_WHITE);
+
+  display.setTextSize(1);
+  display.setCursor(0, 0);
+  display.print("VOICE RECORDING");
+  display.drawFastHLine(0, 10, 128, SH110X_WHITE);
+
+  char timeBuf[24];
+  snprintf(timeBuf, sizeof(timeBuf), "%.1fs / %.0fs", elapsedMs / 1000.0f, maxMs / 1000.0f);
+  display.setTextSize(2);
+  display.setCursor(0, 15);
+  display.print(timeBuf);
+
+  display.drawRect(0, 36, 128, 10, SH110X_WHITE);
+  int barW = (int)(((uint64_t)elapsedMs * 124ULL) / maxMs);
+  if (barW > 0) {
+    display.fillRect(2, 38, barW, 6, SH110X_WHITE);
+  }
+
+  display.setTextSize(1);
+  display.setCursor(0, 52);
+  display.printf("BOOT:Stop | Vol:%3d%%", levelPct);
+  display.display();
+}
+
 void drawConfigModeScreen() {
   if (!oledOk) return;
 
