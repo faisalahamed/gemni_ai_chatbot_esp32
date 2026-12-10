@@ -104,9 +104,9 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
 - [x] Keep Serial `'r'` mapped to local mic-to-speaker loopback (`record -> play locally`) for hardware testing.
 
 ### Stage 2 Verification
-- [ ] Trigger a recording, speak a 3–5 second question (and test stopping early with `BOOT`).
-- [ ] Confirm Serial logs print sample count, WAV byte size (`44 + samples * 2`), Base64 length, `"UklGR..."` (`RIFF`) prefix, peak level, and healthy `ESP.getFreePsram()`.
-- [ ] Confirm Serial `'r'` still plays back your voice locally on the MAX98357A.
+- [x] Trigger a recording, speak a 3–5 second question (and test stopping early with `BOOT`).
+- [x] Confirm Serial logs print sample count, WAV byte size (`44 + samples * 2`), Base64 length, `"UklGR..."` (`RIFF`) prefix, peak level, and healthy `ESP.getFreePsram()`.
+- [x] Confirm Serial `'r'` still plays back your voice locally on the MAX98357A.
 
 ---
 
@@ -115,23 +115,23 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
 **Goal:** Create `gemini_client.h` to send the Base64 WAV recording over TLS to Gemini (`gemini-2.5-flash` or `gemini-2.5-flash-lite`), maintain short multi-turn context, parse the reply text, and print it to Serial.
 
 ### Tasks
-- [ ] Create `gemini_client.h` using ESP32 Core `4.0.0`'s built-in root CA store:
+- [x] Create `gemini_client.h` using ESP32 Core `4.0.0`'s built-in root CA store:
   ```cpp
   NetworkClientSecure tlsClient;
   tlsClient.useBuiltinCACertBundle();
   ```
-- [ ] Build the `generateContent` JSON request in PSRAM:
+- [x] Build the `generateContent` JSON request in PSRAM:
   - URL: `https://generativelanguage.googleapis.com/v1beta/models/<chat_model>:generateContent`
   - Headers: `x-goog-api-key: <savedApiKey>`, `Content-Type: application/json`
   - `system_instruction`: Instruct Gemini to act as a helpful desktop voice assistant and respond directly in **1–3 short plain-text sentences with no Markdown** (`*`, `#`, bullets).
   - `contents`: Include the last 4–6 text turns (user + model) stored in PSRAM plus the current `inline_data` (`mime_type: "audio/wav"`, `data: <base64>`) turn.
-- [ ] Set HTTPS timeouts (`20000 ms`), extract `candidates[0].content.parts[0].text`, and unescape JSON sequences (`\n`, `\"`, `\\`, `\uXXXX`).
-- [ ] Handle HTTP errors clearly (`400`, `401`/`403` invalid key, `429` rate limit, TLS/network failure).
-- [ ] Add Serial commands: `'t'` (quick text-only `"Say hello in 5 words"` API ping) and `'c'` (clear chat history).
+- [x] Set HTTPS timeouts (`20000 ms`), extract `candidates[0].content.parts[0].text`, and unescape JSON sequences (`\n`, `\"`, `\\`, `\uXXXX`).
+- [x] Handle HTTP errors clearly (`400`, `401`/`403` invalid key, `429` rate limit, TLS/network failure).
+- [x] Add Serial commands: `'t'` (quick text-only `"Say hello in 5 words"` API ping) and `'c'` (clear chat history).
 
 ### Stage 3 Verification
-- [ ] Send `'t'` in Serial Monitor (`115200` baud) → confirm HTTP `200` and printed Gemini greeting.
-- [ ] Speak a question via `BOOT` and a follow-up question → confirm multi-turn context works and answers print cleanly on Serial.
+- [x] Send `'t'` in Serial Monitor (`115200` baud) → confirm HTTP `200` and printed Gemini greeting.
+- [x] Speak a question via `BOOT` and a follow-up question → confirm multi-turn context works and answers print cleanly on Serial.
 - [ ] Test an invalid API key → confirm clean `401`/`403` error reporting with no crash.
 
 ---
@@ -141,13 +141,13 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
 **Goal:** Render Gemini's text reply cleanly on the 128×64 SH1106G OLED inside `oled_ui.h`, with automatic word wrapping and paging for longer replies.
 
 ### Tasks
-- [ ] Add an ASCII/CP437 sanitization helper in `oled_ui.h` to map smart quotes, em-dashes, ellipses, and unsupported UTF-8 bytes cleanly for `Adafruit_SH1106G`.
-- [ ] Implement a non-blocking `OledReplyViewer` for `textSize(1)` (`21` chars/line):
+- [x] Add an ASCII/CP437 sanitization helper in `oled_ui.h` to map smart quotes, em-dashes, ellipses, and unsupported UTF-8 bytes cleanly for `Adafruit_SH1106G`.
+- [x] Implement a non-blocking `OledReplyViewer` for `textSize(1)` (`21` chars/line):
   - Top header (`y=0..10`): `GEMINI (1/2)` + divider line
   - Body (`y=14..48`): `4` word-wrapped lines (breaking on spaces, hard-wrapping only if a word > 21 chars)
   - Footer (`y=54`): page progress / `BOOT: Ask again`
-- [ ] Auto-advance pages every `~3.5s` (and let a short `BOOT` press exit back to standby or trigger a new question).
-- [ ] Render the text reply on the OLED **immediately after Call 1 completes**, before Call 2 (TTS) starts.
+- [x] Auto-advance pages every `~3.5s` (and let a short `BOOT` press exit back to standby or trigger a new question).
+- [x] Render the text reply on the OLED **immediately after Call 1 completes**, before Call 2 (TTS) starts.
 
 ### Stage 4 Verification
 - [ ] Test a short 1-page reply (`<= 84` chars) and confirm clean layout and spacing.

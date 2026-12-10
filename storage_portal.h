@@ -78,7 +78,7 @@ String maskApiKey(const String &key) {
 }
 
 bool isValidChatModel(const String &m) {
-  return (m == "gemini-2.5-flash" || m == "gemini-2.5-flash-lite");
+  return (m == "gemini-3.5-flash-lite" || m == "gemini-3.5-flash");
 }
 
 bool isValidVoiceName(const String &v) {
@@ -170,6 +170,7 @@ void refreshWiFiScanList() {
 }
 
 void startSetupPortal(const char *reasonMsg) {
+  oledReplyViewer.dismiss();
   apShutdownAtMs = 0;
   apUserSaved = false;
   if (reasonMsg && strlen(reasonMsg) > 0) {
@@ -312,8 +313,8 @@ String buildPortalHtml() {
 
   page += "<label for='model'>Chat Model</label>";
   page += "<select id='model' name='model'>";
-  page += String("<option value='gemini-2.5-flash'") + (savedChatModel == "gemini-2.5-flash" ? " selected" : "") + ">gemini-2.5-flash (Balanced - Default)</option>";
-  page += String("<option value='gemini-2.5-flash-lite'") + (savedChatModel == "gemini-2.5-flash-lite" ? " selected" : "") + ">gemini-2.5-flash-lite (Faster / Higher Free Quota)</option>";
+  page += String("<option value='gemini-3.5-flash-lite'") + (savedChatModel == "gemini-3.5-flash-lite" ? " selected" : "") + ">gemini-3.5-flash-lite (Fast / Best Free Quota - Default)</option>";
+  page += String("<option value='gemini-3.5-flash'") + (savedChatModel == "gemini-3.5-flash" ? " selected" : "") + ">gemini-3.5-flash (Balanced / Smarter)</option>";
   page += "</select>";
 
   page += "<label for='voice'>TTS Voice</label>";

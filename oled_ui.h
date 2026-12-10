@@ -161,12 +161,220 @@ void drawConfigModeScreen() {
   display.display();
 }
 
+// ==================== REPLY TEXT SANITIZER & VIEWER ======
+String sanitizeForOled(const String &in) {
+  String out;
+  out.reserve(in.length());
+  bool prevSpace = false;
+
+  for (size_t i = 0; i < in.length(); i++) {
+    uint8_t b = (uint8_t)in[i];
+
+    // Handle common UTF-8 punctuation sequences cleanly
+    if (b == 0xE2 && i + 2 < in.length()) {
+      uint8_t b1 = (uint8_t)in[i + 1];
+      uint8_t b2 = (uint8_t)in[i + 2];
+      if (b1 == 0x80) {
+        if (b2 == 0x98 || b2 == 0x99) { out += '\''; prevSpace = false; i += 2; continue; }
+        if (b2 == 0x9C || b2 == 0x9D) { out += '"';  prevSpace = false; i += 2; continue; }
+        if (b2 == 0x93 || b2 == 0x94) { out += '-';  prevSpace = false; i += 2; continue; }
+        if (b2 == 0xA6) { out += "..."; prevSpace = false; i += 2; continue; }
+        if (b2 == 0xA2) { out += '-';   prevSpace = false; i += 2; continue; }
+      }
+    }
+    if (b == 0xC2 && i + 1 < in.length() && (uint8_t)in[i + 1] == 0xA0) {
+      if (!prevSpace) { out += ' '; prevSpace = true; }
+      i += 1;
+      continue;
+    }
+
+    if (b == '\n') {
+      out += '\n';
+      prevSpace = false;
+      continue;
+    }
+    if (b == '\r' || b == '\t') {
+      if (!prevSpace) { out += ' '; prevSpace = true; }
+      continue;
+    }
+    if (b >= 0x80 || b < 0x20) {
+      continue;
+    }
+
+    char c = (char)b;
+    if (c == '*' || c == '`' || c == '#') {
+      continue;
+    }
+    if (c == ' ') {
+      if (!prevSpace) { out += ' '; prevSpace = true; }
+    } else {
+      out += c;
+      prevSpace = false;
+    }
+  }
+  out.trim();
+  return out;
+}
+
+class OledReplyViewer {
+public:
+  static const size_t MAX_CHARS_PER_LINE = 21;
+  static const size_t LINES_PER_PAGE     = 4;
+  static const size_t MAX_REPLY_LINES    = 32;
+  static const uint32_t PAGE_ADVANCE_MS  = 3500UL;
+  static const uint32_t FINAL_HOLD_MS    = 5500UL;
+
+  void start(const String &rawText, bool speaking = false) {
+    String clean = sanitizeForOled(rawText);
+    lineCount    = 0;
+    currentPage  = 0;
+    speakingMode = speaking;
+    active       = true;
+
+    size_t pos = 0;
+    while (pos < clean.length() && lineCount < MAX_REPLY_LINES) {
+      int nl = clean.indexOf('\n', pos);
+      String para = (nl >= 0) ? clean.substring(pos, nl) : clean.substring(pos);
+      pos = (nl >= 0) ? (size_t)(nl + 1) : clean.length();
+      para.trim();
+      if (para.length() == 0) continue;
+
+      size_t p = 0;
+      while (p < para.length() && lineCount < MAX_REPLY_LINES) {
+        while (p < para.length() && para[p] == ' ') p++;
+        if (p >= para.length()) break;
+
+        size_t rem = para.length() - p;
+        if (rem <= MAX_CHARS_PER_LINE) {
+          lines[lineCount++] = para.substring(p);
+          break;
+        }
+
+        int splitPos = -1;
+        for (size_t k = p + MAX_CHARS_PER_LINE; k > p; k--) {
+          if (para[k] == ' ') {
+            splitPos = (int)k;
+            break;
+          }
+        }
+
+        if (splitPos > (int)p) {
+          String ln = para.substring(p, splitPos);
+          ln.trim();
+          lines[lineCount++] = ln;
+          p = (size_t)(splitPos + 1);
+        } else {
+          lines[lineCount++] = para.substring(p, p + MAX_CHARS_PER_LINE);
+          p += MAX_CHARS_PER_LINE;
+        }
+      }
+    }
+
+    if (lineCount == 0) {
+      lines[lineCount++] = "(Empty reply)";
+    }
+    totalPages  = (lineCount + LINES_PER_PAGE - 1) / LINES_PER_PAGE;
+    pageStartMs = millis();
+    drawCurrentPage();
+  }
+
+  void setSpeaking(bool speaking) {
+    speakingMode = speaking;
+    pageStartMs  = millis();
+    if (active) drawCurrentPage();
+  }
+
+  void dismiss() {
+    active       = false;
+    speakingMode = false;
+  }
+
+  bool isActive() const {
+    return active;
+  }
+
+  void drawCurrentPage() {
+    if (!oledOk || !active) return;
+
+    display.clearDisplay();
+    display.setTextColor(SH110X_WHITE);
+    display.setTextSize(1);
+
+    // Header (y=0..10)
+    display.setCursor(0, 0);
+    if (totalPages > 1) {
+      display.printf("GEMINI (%u/%u)", (unsigned)(currentPage + 1), (unsigned)totalPages);
+    } else {
+      display.print("GEMINI REPLY");
+    }
+    display.drawFastHLine(0, 10, 128, SH110X_WHITE);
+
+    // Body: 4 wrapped lines at 9px pitch
+    size_t startIdx = currentPage * LINES_PER_PAGE;
+    for (size_t i = 0; i < LINES_PER_PAGE; i++) {
+      size_t idx = startIdx + i;
+      if (idx >= lineCount) break;
+      display.setCursor(0, 14 + (int)(i * 9));
+      display.print(lines[idx]);
+    }
+
+    // Thin page progress line at y=51
+    int barW = (int)(((currentPage + 1) * 128) / totalPages);
+    if (barW > 0) {
+      display.drawFastHLine(0, 51, barW, SH110X_WHITE);
+    }
+
+    // Footer (y=55)
+    display.setCursor(0, 55);
+    if (speakingMode) {
+      display.print("Speaking...");
+    } else if (totalPages > 1 && currentPage + 1 < totalPages) {
+      display.print("Next page... | BOOT");
+    } else {
+      display.print("BOOT: Ask again");
+    }
+
+    display.display();
+  }
+
+  void update() {
+    if (!active) return;
+    uint32_t elapsed = millis() - pageStartMs;
+
+    if (currentPage + 1 < totalPages) {
+      if (elapsed >= PAGE_ADVANCE_MS) {
+        currentPage++;
+        pageStartMs = millis();
+        drawCurrentPage();
+      }
+    } else if (!speakingMode && elapsed >= FINAL_HOLD_MS) {
+      active = false;
+    }
+  }
+
+private:
+  String lines[MAX_REPLY_LINES];
+  size_t lineCount     = 0;
+  size_t totalPages    = 1;
+  size_t currentPage   = 0;
+  uint32_t pageStartMs = 0;
+  bool active          = false;
+  bool speakingMode    = false;
+};
+
+OledReplyViewer oledReplyViewer;
+
 void drawLiveDashboard() {
   if (!oledOk) return;
 
   if (apPortalActive) {
     drawConfigModeScreen();
     return;
+  }
+
+  if (oledReplyViewer.isActive()) {
+    oledReplyViewer.update();
+    if (oledReplyViewer.isActive()) return;
   }
 
   display.clearDisplay();

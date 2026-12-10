@@ -9,7 +9,8 @@ inline int16_t applySpeakerVolume(int16_t sample) {
 }
 
 void playTone(float freqHz, uint32_t durationMs, int16_t amplitude = 14000) {
-  if (!spkInitOk) return;
+  if (!spkInitOk)
+    return;
 
   const size_t totalFrames = (SAMPLE_RATE * durationMs) / 1000;
   int16_t stereoChunk[256 * 2];
@@ -17,18 +18,21 @@ void playTone(float freqHz, uint32_t durationMs, int16_t amplitude = 14000) {
 
   while (frameIdx < totalFrames) {
     size_t n = totalFrames - frameIdx;
-    if (n > 256) n = 256;
+    if (n > 256)
+      n = 256;
 
     for (size_t i = 0; i < n; i++) {
       size_t t = frameIdx + i;
       float env = 1.0f;
       size_t fadeFrames = SAMPLE_RATE / 100;
-      if (t < fadeFrames) env = (float)t / fadeFrames;
-      else if (totalFrames - t < fadeFrames) env = (float)(totalFrames - t) / fadeFrames;
+      if (t < fadeFrames)
+        env = (float)t / fadeFrames;
+      else if (totalFrames - t < fadeFrames)
+        env = (float)(totalFrames - t) / fadeFrames;
 
       float angle = 2.0f * (float)M_PI * freqHz * ((float)t / SAMPLE_RATE);
       int16_t s = applySpeakerVolume((int16_t)(sinf(angle) * amplitude * env));
-      stereoChunk[2 * i]     = s;
+      stereoChunk[2 * i] = s;
       stereoChunk[2 * i + 1] = s;
     }
     i2sSpk.write((const uint8_t *)stereoChunk, n * 2 * sizeof(int16_t));
@@ -46,16 +50,18 @@ void playStartupChime() {
 }
 
 void playPcm16Mono(const int16_t *samples, size_t count) {
-  if (!spkInitOk || !samples || count == 0) return;
+  if (!spkInitOk || !samples || count == 0)
+    return;
 
   int16_t stereoOut[256 * 2];
   size_t played = 0;
   while (played < count) {
     size_t n = count - played;
-    if (n > 256) n = 256;
+    if (n > 256)
+      n = 256;
     for (size_t i = 0; i < n; i++) {
       int16_t s = applySpeakerVolume(samples[played + i]);
-      stereoOut[2 * i]     = s;
+      stereoOut[2 * i] = s;
       stereoOut[2 * i + 1] = s;
     }
     i2sSpk.write((const uint8_t *)stereoOut, n * 2 * sizeof(int16_t));
@@ -67,9 +73,11 @@ void playPcm16Mono(const int16_t *samples, size_t count) {
 
 // ==================== MIC READER & VAD ===================
 bool startMicInput() {
-  if (micActive) return true;
+  if (micActive)
+    return true;
   i2sMic.setPins(MIC_SCK_PIN, MIC_WS_PIN, -1, MIC_SD_PIN);
-  micInitOk = i2sMic.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_32BIT, I2S_SLOT_MODE_STEREO);
+  micInitOk = i2sMic.begin(I2S_MODE_STD, SAMPLE_RATE, I2S_DATA_BIT_WIDTH_32BIT,
+                           I2S_SLOT_MODE_STEREO);
   micActive = micInitOk;
   if (micActive) {
     dcOffset = 0;
@@ -87,12 +95,15 @@ void stopMicInput() {
 }
 
 size_t readMicSamples16(int16_t *outMono, size_t maxSamples) {
-  if (!micInitOk || !micActive) return 0;
+  if (!micInitOk || !micActive)
+    return 0;
 
   static int32_t rawStereo[256 * 2];
-  if (maxSamples > 256) maxSamples = 256;
+  if (maxSamples > 256)
+    maxSamples = 256;
 
-  size_t bytesRead = i2sMic.readBytes((char *)rawStereo, maxSamples * 2 * sizeof(int32_t));
+  size_t bytesRead =
+      i2sMic.readBytes((char *)rawStereo, maxSamples * 2 * sizeof(int32_t));
   size_t frames = bytesRead / (2 * sizeof(int32_t));
   if (frames == 0) {
     micSignalAlive = false;
@@ -105,17 +116,21 @@ size_t readMicSamples16(int16_t *outMono, size_t maxSamples) {
   for (size_t i = 0; i < frames; i++) {
     int32_t l24 = rawStereo[2 * i] >> 8;
     int32_t r24 = rawStereo[2 * i + 1] >> 8;
-    if (l24 < minL) minL = l24;
-    if (l24 > maxL) maxL = l24;
-    if (r24 < minR) minR = r24;
-    if (r24 > maxR) maxR = r24;
+    if (l24 < minL)
+      minL = l24;
+    if (l24 > maxL)
+      maxL = l24;
+    if (r24 < minR)
+      minR = r24;
+    if (r24 > maxR)
+      maxR = r24;
   }
 
-  bool leftActive  = (maxL != minL);
+  bool leftActive = (maxL != minL);
   bool rightActive = (maxR != minR);
-  micSignalAlive   = (leftActive || rightActive);
-  bool useRight    = (!leftActive && rightActive);
-  micChannelNote   = leftActive ? "L" : (rightActive ? "R!" : "--");
+  micSignalAlive = (leftActive || rightActive);
+  bool useRight = (!leftActive && rightActive);
+  micChannelNote = leftActive ? "L" : (rightActive ? "R!" : "--");
 
   int32_t peakAbs = 0;
   for (size_t i = 0; i < frames; i++) {
@@ -124,26 +139,35 @@ size_t readMicSamples16(int16_t *outMono, size_t maxSamples) {
     int32_t centered = s24 - dcOffset;
 
     int32_t s16 = centered >> 5;
-    if (s16 > 32767) s16 = 32767;
-    if (s16 < -32768) s16 = -32768;
-    if (outMono) outMono[i] = (int16_t)s16;
+    if (s16 > 32767)
+      s16 = 32767;
+    if (s16 < -32768)
+      s16 = -32768;
+    if (outMono)
+      outMono[i] = (int16_t)s16;
 
     int32_t a = abs(s16);
-    if (a > peakAbs) peakAbs = a;
+    if (a > peakAbs)
+      peakAbs = a;
   }
 
   int pct = (peakAbs * 100) / 20000;
-  if (pct > 100) pct = 100;
+  if (pct > 100)
+    pct = 100;
   micLevelPct = pct;
-  if (pct > micPeakPct) micPeakPct = pct;
-  else if (micPeakPct > 0) micPeakPct -= 2;
-  if (micPeakPct < 0) micPeakPct = 0;
+  if (pct > micPeakPct)
+    micPeakPct = pct;
+  else if (micPeakPct > 0)
+    micPeakPct -= 2;
+  if (micPeakPct < 0)
+    micPeakPct = 0;
 
   return frames;
 }
 
 int32_t computeFrameRms(const int16_t *samples, size_t n) {
-  if (!samples || n == 0) return 0;
+  if (!samples || n == 0)
+    return 0;
   uint64_t sumSq = 0;
   for (size_t i = 0; i < n; i++) {
     int32_t v = samples[i];
@@ -152,7 +176,8 @@ int32_t computeFrameRms(const int16_t *samples, size_t n) {
   return (int32_t)sqrtf((float)sumSq / (float)n);
 }
 
-bool isSpeechFrame(int32_t frameRms, int32_t threshold = VAD_SPEECH_RMS_THRESHOLD) {
+bool isSpeechFrame(int32_t frameRms,
+                   int32_t threshold = VAD_SPEECH_RMS_THRESHOLD) {
   return frameRms >= threshold;
 }
 
@@ -181,7 +206,9 @@ bool captureVoiceClip(VoiceCaptureResult &res, bool enableVadAutoStop = false) {
     return false;
   }
 
-  Serial.println("\n>>> RECORDING UP TO 5.0s FROM INMP441... SPEAK NOW! (Press BOOT to stop early) <<<");
+  Serial.println("\n>>> RECORDING UP TO 5.0s FROM INMP441... SPEAK NOW! (Press "
+                 "BOOT to stop early) <<<");
+  oledReplyViewer.dismiss();
   rgbLedWrite(RGB_PIN, BRIGHTNESS, 0, 0);
   playTone(880.0f, 100, 14000);
   const uint32_t maxMs = (uint32_t)(REC_SECONDS * 1000.0f);
@@ -199,17 +226,21 @@ bool captureVoiceClip(VoiceCaptureResult &res, bool enableVadAutoStop = false) {
 
   while (res.samples < REC_SAMPLES) {
     size_t want = REC_SAMPLES - res.samples;
-    if (want > 256) want = 256;
+    if (want > 256)
+      want = 256;
 
     size_t got = readMicSamples16(&recBuffer[res.samples], want);
-    if (got == 0) break;
+    if (got == 0)
+      break;
 
     int32_t frameRms = computeFrameRms(&recBuffer[res.samples], got);
-    if (frameRms > res.maxFrameRms) res.maxFrameRms = frameRms;
+    if (frameRms > res.maxFrameRms)
+      res.maxFrameRms = frameRms;
 
     for (size_t i = 0; i < got; i++) {
       int32_t a = abs((int32_t)recBuffer[res.samples + i]);
-      if (a > res.peakAbs) res.peakAbs = a;
+      if (a > res.peakAbs)
+        res.peakAbs = a;
     }
 
     if (isSpeechFrame(frameRms)) {
@@ -228,7 +259,8 @@ bool captureVoiceClip(VoiceCaptureResult &res, bool enableVadAutoStop = false) {
       drawRecordingScreen(audioMs, maxMs, micLevelPct);
     }
 
-    if (enableVadAutoStop && res.speechDetected && trailingSilenceMs >= VAD_TRAILING_SILENCE_MS) {
+    if (enableVadAutoStop && res.speechDetected &&
+        trailingSilenceMs >= VAD_TRAILING_SILENCE_MS) {
       res.stoppedEarly = true;
       break;
     }
@@ -237,7 +269,8 @@ bool captureVoiceClip(VoiceCaptureResult &res, bool enableVadAutoStop = false) {
       delay(25);
       if (digitalRead(BOOT_BTN_PIN) == LOW) {
         res.stoppedEarly = true;
-        while (digitalRead(BOOT_BTN_PIN) == LOW) delay(10);
+        while (digitalRead(BOOT_BTN_PIN) == LOW)
+          delay(10);
         break;
       }
     }
@@ -247,20 +280,21 @@ bool captureVoiceClip(VoiceCaptureResult &res, bool enableVadAutoStop = false) {
   stopMicInput();
 #endif
 
-  res.durationMs      = (uint32_t)((res.samples * 1000ULL) / SAMPLE_RATE);
+  res.durationMs = (uint32_t)((res.samples * 1000ULL) / SAMPLE_RATE);
   res.abortedTooShort = (res.durationMs < MIN_REC_MS);
-  res.abortedSilent   = (!res.speechDetected && res.peakAbs < MIN_SPEECH_PEAK);
+  res.abortedSilent = (!res.speechDetected && res.peakAbs < MIN_SPEECH_PEAK);
 
   drawRecordingScreen(res.durationMs, maxMs, 0);
   return (!res.abortedTooShort && !res.abortedSilent && res.samples > 0);
 }
 
-void buildWavHeader(uint8_t *hdr44, uint32_t pcmBytes, uint32_t sampleRate = SAMPLE_RATE) {
-  const uint16_t numChannels   = 1;
+void buildWavHeader(uint8_t *hdr44, uint32_t pcmBytes,
+                    uint32_t sampleRate = SAMPLE_RATE) {
+  const uint16_t numChannels = 1;
   const uint16_t bitsPerSample = 16;
-  const uint32_t byteRate      = sampleRate * numChannels * (bitsPerSample / 8);
-  const uint16_t blockAlign    = numChannels * (bitsPerSample / 8);
-  const uint32_t riffSize      = 36U + pcmBytes;
+  const uint32_t byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+  const uint16_t blockAlign = numChannels * (bitsPerSample / 8);
+  const uint32_t riffSize = 36U + pcmBytes;
 
   auto writeLe16 = [](uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v & 0xFF);
@@ -288,8 +322,10 @@ void buildWavHeader(uint8_t *hdr44, uint32_t pcmBytes, uint32_t sampleRate = SAM
   writeLe32(hdr44 + 40, pcmBytes);
 }
 
-char *encodeWavToBase64Psram(const uint8_t *wavData, size_t wavLen, size_t *outLen) {
-  if (!wavData || wavLen == 0) return nullptr;
+char *encodeWavToBase64Psram(const uint8_t *wavData, size_t wavLen,
+                             size_t *outLen) {
+  if (!wavData || wavLen == 0)
+    return nullptr;
 
   size_t b64Cap = ((wavLen + 2) / 3) * 4 + 16;
   char *b64 = (char *)ps_malloc(b64Cap);
@@ -297,22 +333,63 @@ char *encodeWavToBase64Psram(const uint8_t *wavData, size_t wavLen, size_t *outL
     b64 = (char *)malloc(b64Cap);
   }
   if (!b64) {
-    Serial.printf("[WAV] B64 alloc failed! need=%u B | psramFound=%d | freePsram=%u B | freeHeap=%u B\n",
+    Serial.printf("[WAV] B64 alloc failed! need=%u B | psramFound=%d | "
+                  "freePsram=%u B | freeHeap=%u B\n",
                   (unsigned)b64Cap, psramFound() ? 1 : 0,
                   (unsigned)ESP.getFreePsram(), (unsigned)ESP.getFreeHeap());
     return nullptr;
   }
 
   size_t written = 0;
-  int rc = mbedtls_base64_encode((unsigned char *)b64, b64Cap, &written, wavData, wavLen);
+  int rc = mbedtls_base64_encode((unsigned char *)b64, b64Cap, &written,
+                                 wavData, wavLen);
   if (rc != 0) {
     Serial.printf("[WAV] mbedtls_base64_encode failed: rc=%d\n", rc);
     free(b64);
     return nullptr;
   }
   b64[written] = '\0';
-  if (outLen) *outLen = written;
+  if (outLen)
+    *outLen = written;
   return b64;
+}
+
+size_t base64EncodedLength(size_t rawBytes) {
+  return ((rawBytes + 2) / 3) * 4;
+}
+
+typedef void (*Base64ChunkCallback)(const char *chunk, size_t len, void *ctx);
+
+// Zero-allocation streaming Base64 encoder (3072-byte multiple-of-3 blocks -> 4096-char chunks)
+bool streamWavAsBase64(const uint8_t *wavData, size_t wavLen,
+                       Base64ChunkCallback cb, void *ctx,
+                       size_t *outTotalLen = nullptr) {
+  if (!wavData || wavLen == 0 || !cb) return false;
+
+  const size_t RAW_CHUNK = 3072;
+  static char b64Chunk[4104];
+  size_t offset = 0;
+  size_t totalOut = 0;
+
+  while (offset < wavLen) {
+    size_t n = wavLen - offset;
+    if (n > RAW_CHUNK) n = RAW_CHUNK;
+
+    size_t written = 0;
+    int rc = mbedtls_base64_encode((unsigned char *)b64Chunk, sizeof(b64Chunk),
+                                   &written, wavData + offset, n);
+    if (rc != 0) {
+      Serial.printf("[WAV] mbedtls_base64_encode failed: rc=%d\n", rc);
+      return false;
+    }
+
+    cb(b64Chunk, written, ctx);
+    totalOut += written;
+    offset += n;
+  }
+
+  if (outTotalLen) *outTotalLen = totalOut;
+  return true;
 }
 
 void runVoiceWavPackageTest() {
@@ -331,8 +408,9 @@ void runVoiceWavPackageTest() {
                     (unsigned long)res.durationMs, (unsigned long)MIN_REC_MS);
       drawStatusMessage("VOICE CAPTURE", "TOO SHORT", "Hold/speak longer");
     } else {
-      Serial.printf("[REC] Aborted: silence/low signal (peak=%ld, maxRMS=%ld)\n",
-                    (long)res.peakAbs, (long)res.maxFrameRms);
+      Serial.printf(
+          "[REC] Aborted: silence/low signal (peak=%ld, maxRMS=%ld)\n",
+          (long)res.peakAbs, (long)res.maxFrameRms);
       drawStatusMessage("VOICE CAPTURE", "NO SPEECH", "Try speaking louder");
     }
     delay(1200);
@@ -340,7 +418,7 @@ void runVoiceWavPackageTest() {
   }
 
   uint32_t pcmBytes = (uint32_t)(res.samples * sizeof(int16_t));
-  size_t wavBytes   = WAV_HEADER_SIZE + pcmBytes;
+  size_t wavBytes = WAV_HEADER_SIZE + pcmBytes;
   buildWavHeader(wavBuffer, pcmBytes, SAMPLE_RATE);
 
   size_t b64Len = 0;
@@ -365,10 +443,12 @@ void runVoiceWavPackageTest() {
   Serial.printf("[WAV] Captured: %u samples (%lu ms)%s\n",
                 (unsigned)res.samples, (unsigned long)res.durationMs,
                 res.stoppedEarly ? " [Early Stop]" : "");
-  Serial.printf("[WAV] Peak: %ld | MaxRMS: %ld | WAV: %u bytes | Base64: %u bytes\n",
-                (long)res.peakAbs, (long)res.maxFrameRms,
-                (unsigned)wavBytes, (unsigned)b64Len);
-  Serial.printf("[WAV] Base64 Prefix: \"%s\" (expected \"UklGR...\")\n", prefix);
+  Serial.printf(
+      "[WAV] Peak: %ld | MaxRMS: %ld | WAV: %u bytes | Base64: %u bytes\n",
+      (long)res.peakAbs, (long)res.maxFrameRms, (unsigned)wavBytes,
+      (unsigned)b64Len);
+  Serial.printf("[WAV] Base64 Prefix: \"%s\" (expected \"UklGR...\")\n",
+                prefix);
   Serial.printf("[MEM] Active -> Free Heap: %u B | Free PSRAM: %u B\n",
                 (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
 
@@ -403,7 +483,8 @@ void runRecordAndPlaybackTest() {
     return;
   }
 
-  Serial.printf(">>> RECORDED %u samples (%lu ms, peak=%ld, maxRMS=%ld). PLAYING BACK... <<<\n",
+  Serial.printf(">>> RECORDED %u samples (%lu ms, peak=%ld, maxRMS=%ld). "
+                "PLAYING BACK... <<<\n",
                 (unsigned)res.samples, (unsigned long)res.durationMs,
                 (long)res.peakAbs, (long)res.maxFrameRms);
   rgbLedWrite(RGB_PIN, 0, BRIGHTNESS, 0);

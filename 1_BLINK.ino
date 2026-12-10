@@ -4,7 +4,8 @@
     - board_config.h   : Pins, feature flags, audio constants, shared state
     - oled_ui.h        : SH1106G I2C OLED auto-scanner & dashboard UI
     - audio_io.h       : INMP441 I2S Mic & MAX98357A I2S Amp helpers
-    - storage_portal.h : NVS Preferences, Captive DNS, Wi-Fi Web Config Portal
+    - storage_portal.h : NVS Preferences, Captive DNS, Wi-Fi & API Web Config Portal
+    - gemini_client.h  : TLS HTTPS Gemini audio-to-text client & multi-turn history
 
   Features:
     1. Wi-Fi Station + Web Configuration Portal (NVS Flash Persistent):
@@ -23,10 +24,11 @@
 #include "oled_ui.h"
 #include "audio_io.h"
 #include "storage_portal.h"
+#include "gemini_client.h"
 
 // Common entry point for both BOOT short-press (Stages 0-6) and Wake-Word (Stage 7)
 void onVoiceTrigger() {
-  runVoiceWavPackageTest();
+  runVoiceToGemini();
 }
 
 void setup() {
@@ -116,7 +118,29 @@ void setup() {
   setupWebServerRoutes();
   updateStatusLed(true);
 
-  Serial.println("  Controls: Short BOOT = Rec/Play | Hold BOOT 3s (or 'w') = Wi-Fi Setup AP | 'b' = Chime");
+  Serial.println("  Controls: Short BOOT = Ask Gemini | Hold BOOT 3s ('w') = Config | 't' = API Ping | 'r' = Rec/Play | 'c' = Clear Chat | 's' = Status | 'b' = Chime");
+}
+
+void printCurrentStatus() {
+  String wifiInfo = (WiFi.status() == WL_CONNECTED)
+                      ? WiFi.localIP().toString()
+                      : (apPortalActive ? String("AP:192.168.4.1") : String("Connecting"));
+#if MIC_ALWAYS_LISTEN
+  Serial.printf("Status | WiFi:%s | OLED:%s | MIC:%s (Ch:%s, Vol:%3d%%) | SPK:%s | API:%s\n",
+                wifiInfo.c_str(),
+                oledOk ? "OK" : "FAIL",
+                micSignalAlive ? "OK" : "CHECK_WIRES",
+                micChannelNote,
+                micLevelPct,
+                spkInitOk ? "OK" : "FAIL",
+                savedApiKey.length() > 0 ? "SET" : "NONE");
+#else
+  Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s | API:%s\n",
+                wifiInfo.c_str(),
+                oledOk ? "OK" : "FAIL",
+                spkInitOk ? "OK" : "FAIL",
+                savedApiKey.length() > 0 ? "SET" : "NONE");
+#endif
 }
 
 void loop() {
@@ -125,7 +149,7 @@ void loop() {
   // 1. Handle Web Portal, Captive DNS, and Non-Blocking Wi-Fi Reconnects
   updateWiFiManager();
 
-  // 2. Serial commands: 'b' = chime, 'r' = record & play, 'w' = open Wi-Fi Setup AP
+  // 2. Serial commands: 't' = API ping, 'r' = local rec/play, 'c' = clear chat, 's' = status, 'w' = Config AP, 'b' = chime
   while (Serial.available()) {
     char cmd = (char)Serial.read();
     if (cmd == 'b' || cmd == 'B') {
@@ -134,6 +158,14 @@ void loop() {
     } else if (cmd == 'r' || cmd == 'R') {
       runRecordAndPlaybackTest();
       restoreRgbState();
+    } else if (cmd == 't' || cmd == 'T') {
+      runGeminiPingTest();
+      restoreRgbState();
+    } else if (cmd == 'c' || cmd == 'C') {
+      clearChatHistory();
+      Serial.println("[CHAT] Conversation history cleared.");
+    } else if (cmd == 's' || cmd == 'S') {
+      printCurrentStatus();
     } else if (cmd == 'w' || cmd == 'W') {
       triggerWiFiSetupMode();
     }
@@ -219,27 +251,20 @@ void loop() {
     drawLiveDashboard();
   }
 
-  // 7. 1-second diagnostic line
+  // 7. Diagnostic status line (prints only when status changes, or on Serial 's')
   if (now - lastSerialLogMs >= 1000) {
     lastSerialLogMs = now;
+    static String lastPrintedStatus = "";
     String wifiInfo = (WiFi.status() == WL_CONNECTED)
                         ? WiFi.localIP().toString()
                         : (apPortalActive ? String("AP:192.168.4.1") : String("Connecting"));
-#if MIC_ALWAYS_LISTEN
-    Serial.printf("Status | WiFi:%s | OLED:%s | MIC:%s (Ch:%s, Vol:%3d%%) | SPK:%s | API:%s\n",
-                  wifiInfo.c_str(),
-                  oledOk ? "OK" : "FAIL",
-                  micSignalAlive ? "OK" : "CHECK_WIRES",
-                  micChannelNote,
-                  micLevelPct,
-                  spkInitOk ? "OK" : "FAIL",
-                  savedApiKey.length() > 0 ? "SET" : "NONE");
-#else
-    Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s | API:%s\n",
-                  wifiInfo.c_str(),
-                  oledOk ? "OK" : "FAIL",
-                  spkInitOk ? "OK" : "FAIL",
-                  savedApiKey.length() > 0 ? "SET" : "NONE");
-#endif
+    String curStatus = "WiFi:" + wifiInfo +
+                       " | OLED:" + String(oledOk ? "OK" : "FAIL") +
+                       " | SPK:" + String(spkInitOk ? "OK" : "FAIL") +
+                       " | API:" + String(savedApiKey.length() > 0 ? "SET" : "NONE");
+    if (curStatus != lastPrintedStatus) {
+      lastPrintedStatus = curStatus;
+      printCurrentStatus();
+    }
   }
 }
