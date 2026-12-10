@@ -59,7 +59,7 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
 
 ### Stage 0 Verification
 - [x] Compile cleanly with `arduino-cli` (zero warnings/errors).
-- [ ] Flash and confirm Wi-Fi portal, OLED standby dashboard, RGB blink, and Serial `'r'` / `'b'` / `'w'` behave identically to the baseline sketch.
+- [x] Flash and confirm Wi-Fi portal, OLED standby dashboard, RGB blink, and Serial `'r'` / `'b'` / `'w'` behave identically to the baseline sketch.
 
 ---
 
@@ -68,19 +68,19 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
 **Goal:** Let the user configure, view (masked), update, and clear their Google Gemini API key, chat model, TTS voice, and TTS toggle from the existing web page (`http://192.168.4.1` or `http://<ESP-LAN-IP>/`), persisted permanently in NVS flash.
 
 ### Tasks
-- [ ] Add a separate `Preferences` namespace `"api_cfg"` inside `storage_portal.h` (so clearing Wi-Fi does not erase the API key):
+- [x] Add a separate `Preferences` namespace `"api_cfg"` inside `storage_portal.h` (so clearing Wi-Fi does not erase the API key):
   - `"gemini_key"` (String, trimmed)
   - `"chat_model"` (String: `"gemini-2.5-flash"` default, or `"gemini-2.5-flash-lite"`)
   - `"voice_name"` (String: `"Kore"` default, plus `"Puck"`, `"Charon"`, `"Zephyr"`, `"Aoede"`)
   - `"tts_enabled"` (bool: `true` default)
-- [ ] Implement `loadApiConfig()`, `saveApiConfig()`, `clearApiConfig()`, and `maskApiKey()` (displays e.g. `AIza...9xQp`).
-- [ ] Extend `buildPortalHtml()` with a **Gemini Chatbot API** card below the Wi-Fi form:
+- [x] Implement `loadApiConfig()`, `saveApiConfig()`, `clearApiConfig()`, and `maskApiKey()` (displays e.g. `AIza...9xQp`).
+- [x] Extend `buildPortalHtml()` with a **Gemini Chatbot API** card below the Wi-Fi form:
   - Status badge (`Configured: AIza...xxxx` or `Not set`)
   - Password input `name="apikey"` with show/hide checkbox
   - Chat model selector (`gemini-2.5-flash` vs `gemini-2.5-flash-lite`)
   - Voice selector + `Speak Replies (TTS)` checkbox
   - `Save API Settings` (`POST /save-api`) and `Clear API Key` (`POST /clear-api`) routes in `setupWebServerRoutes()`
-- [ ] Add `API:SET` / `API:NONE` to the 1-second Serial status log and an OLED prompt if Wi-Fi is online but no API key is saved yet.
+- [x] Add `API:SET` / `API:NONE` to the 1-second Serial status log and an OLED prompt if Wi-Fi is online but no API key is saved yet.
 
 ### Stage 1 Verification
 - [ ] Open `http://<ESP-LAN-IP>/` (or `http://192.168.4.1`), save a test API key, model, and voice.

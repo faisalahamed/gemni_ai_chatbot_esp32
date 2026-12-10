@@ -83,8 +83,60 @@ void drawStatusMessage(const char *title, const char *line1, const char *line2) 
   display.display();
 }
 
+void drawConfigModeScreen() {
+  if (!oledOk) return;
+
+  bool wifiOk = (WiFi.status() == WL_CONNECTED && WiFi.localIP()[0] != 0);
+
+  display.clearDisplay();
+  display.setTextColor(SH110X_WHITE);
+  display.setTextSize(1);
+
+  display.setCursor(0, 0);
+  display.print("CONFIG: WiFi & API");
+  display.drawFastHLine(0, 10, 128, SH110X_WHITE);
+
+  display.setCursor(0, 14);
+  display.printf("AP: %s", SETUP_AP_SSID);
+
+  display.setCursor(0, 25);
+  display.print("URL: 192.168.4.1");
+
+  display.setCursor(0, 36);
+  if (wifiOk) {
+    display.printf("LAN: %s", WiFi.localIP().toString().c_str());
+  } else if (wifiConnecting) {
+    display.print("WiFi: Connecting...");
+  } else {
+    display.print("WiFi: Not Connected");
+  }
+
+  display.setCursor(0, 46);
+  if (savedApiKey.length() > 0) {
+    display.printf("API: OK (TTS:%s)", savedTtsEnabled ? "ON" : "OFF");
+  } else {
+    display.print("API: NOT SET");
+  }
+
+  display.setCursor(0, 56);
+  if (apShutdownAtMs != 0) {
+    display.print("Saved! Exiting...");
+  } else if (wifiOk) {
+    display.print("BOOT: Exit Config");
+  } else {
+    display.print("Open URL in browser");
+  }
+
+  display.display();
+}
+
 void drawLiveDashboard() {
   if (!oledOk) return;
+
+  if (apPortalActive) {
+    drawConfigModeScreen();
+    return;
+  }
 
   display.clearDisplay();
   display.setTextColor(SH110X_WHITE);
@@ -126,21 +178,24 @@ void drawLiveDashboard() {
   display.setCursor(0, 14);
   display.print("MIC: OFF (Standby)");
   display.setCursor(0, 27);
-  display.print("Live Listen: PAUSED");
+  if (savedApiKey.length() == 0) {
+    if (WiFi.status() == WL_CONNECTED) {
+      display.print("Set API Key at IP!");
+    } else {
+      display.print("API: Not Set");
+    }
+  } else {
+    display.printf("API:OK  TTS:%s", savedTtsEnabled ? "ON" : "OFF");
+  }
 #endif
 
-  // Row 3 (y=39): Speaker & RGB LED color
+  // Row 3 (y=39): Speaker status & volume
   display.setCursor(0, 39);
-  display.printf("SPK:%s  LED:%s", spkInitOk ? "OK" : "ERR",
-                 ledIsOn ? COLORS[colorIndex].name : "OFF");
+  display.printf("SPK:%s  VOL:%d%%", spkInitOk ? "OK" : "ERR", (int)speakerVolumePct);
 
-  // Row 4 (y=53): AP Hotspot name or BOOT button guide
+  // Row 4 (y=53): BOOT button guide
   display.setCursor(0, 53);
-  if (apPortalActive) {
-    display.printf("AP:%s", SETUP_AP_SSID);
-  } else {
-    display.print("BOOT:Rec | 3s:WiFi");
-  }
+  display.print("BOOT:Rec | 3s:Cfg");
 
   display.display();
 }

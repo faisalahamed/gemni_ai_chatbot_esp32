@@ -4,6 +4,10 @@
 #include "oled_ui.h"
 
 // ==================== SPEAKER TONE TEST ==================
+inline int16_t applySpeakerVolume(int16_t sample) {
+  return (int16_t)(((int32_t)sample * speakerVolumePct) / 100);
+}
+
 void playTone(float freqHz, uint32_t durationMs, int16_t amplitude = 14000) {
   if (!spkInitOk) return;
 
@@ -23,7 +27,7 @@ void playTone(float freqHz, uint32_t durationMs, int16_t amplitude = 14000) {
       else if (totalFrames - t < fadeFrames) env = (float)(totalFrames - t) / fadeFrames;
 
       float angle = 2.0f * (float)M_PI * freqHz * ((float)t / SAMPLE_RATE);
-      int16_t s = (int16_t)(sinf(angle) * amplitude * env);
+      int16_t s = applySpeakerVolume((int16_t)(sinf(angle) * amplitude * env));
       stereoChunk[2 * i]     = s;
       stereoChunk[2 * i + 1] = s;
     }
@@ -164,8 +168,9 @@ void runRecordAndPlaybackTest() {
     size_t n = collected - played;
     if (n > 256) n = 256;
     for (size_t i = 0; i < n; i++) {
-      stereoOut[2 * i]     = recBuffer[played + i];
-      stereoOut[2 * i + 1] = recBuffer[played + i];
+      int16_t s = applySpeakerVolume(recBuffer[played + i]);
+      stereoOut[2 * i]     = s;
+      stereoOut[2 * i + 1] = s;
     }
     i2sSpk.write((const uint8_t *)stereoOut, n * 2 * sizeof(int16_t));
     played += n;
@@ -174,5 +179,4 @@ void runRecordAndPlaybackTest() {
   i2sSpk.write((const uint8_t *)stereoOut, sizeof(stereoOut));
 
   Serial.println(">>> PLAYBACK COMPLETE! <<<\n");
-  lastBlinkMs = millis();
 }

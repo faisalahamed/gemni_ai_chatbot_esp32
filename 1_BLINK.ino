@@ -12,7 +12,7 @@
        - Automatically opens "ESP32-S3-Setup" AP at http://192.168.4.1 if unconfigured/unreachable
        - Web UI remains accessible at http://<ESP-LAN-IP>/ once connected
        - Hold BOOT button (GPIO 0) for 3 seconds (or send 'w' in Serial) to open Wi-Fi Setup AP anytime
-    2. Onboard WS2812 RGB LED (GPIO 48) -> Non-blocking 3-second multi-color blink
+    2. Onboard WS2812 RGB LED (GPIO 48) -> Status indicator (Config=Red, Ready=Green 7s then Off, Not Ready=Blue after 10s)
     3. SH1106G I2C OLED (SDA=8, SCL=9 + Auto-Pin Scanner & Live Hot-Plug Recovery)
     4. INMP441 I2S Mic (WS=4, SCK=5, SD=6) -> Live listening paused by default (MIC_ALWAYS_LISTEN 0); active on demand
     5. MAX98357A I2S Amp (DIN=7, BCLK=15, LRC=16, optional SD=17/3V3)
@@ -37,8 +37,11 @@ void setup() {
   pinMode(SPK_SD_MODE_PIN, OUTPUT);
   digitalWrite(SPK_SD_MODE_PIN, HIGH);
 
-  rgbLedWrite(RGB_PIN, COLORS[0].r, COLORS[0].g, COLORS[0].b);
-  lastBlinkMs = millis();
+  bootMs = millis();
+  rgbLedWrite(RGB_PIN, 0, 0, 0);
+  curLedR = 0;
+  curLedG = 0;
+  curLedB = 0;
 
   delay(800);
   Serial.println("\n=============================================");
@@ -77,16 +80,29 @@ void setup() {
   // 4. Initialize Wi-Fi + TCP/IP Stack BEFORE starting WebServer sockets (required on ESP32 Core 4.x)
   Network.begin();
   loadWiFiCredentials();
+  loadApiConfig();
+
+  if (savedApiKey.length() > 0) {
+    Serial.printf("[API]  Gemini Key: SET (%s) | Model:%s | Voice:%s | TTS:%s\n",
+                  maskApiKey(savedApiKey).c_str(),
+                  savedChatModel.c_str(),
+                  savedVoiceName.c_str(),
+                  savedTtsEnabled ? "ON" : "OFF");
+  } else {
+    Serial.println("[API]  Gemini Key: NOT SET (open web portal to configure)");
+  }
 
   if (savedSsid.length() > 0) {
     drawStatusMessage("WIFI CONNECTING", "Please wait", savedSsid.c_str());
     startStaConnection(savedSsid, savedPass);
   } else {
-    drawStatusMessage("WIFI SETUP MODE", "192.168.4.1", "Join: ESP32-S3-Setup");
-    startSetupPortal("Welcome! Select your 2.4 GHz Wi-Fi network and enter its password.");
+    drawStatusMessage("CONFIG: WiFi & API", "192.168.4.1", "Join: ESP32-S3-Setup");
+    startSetupPortal("Welcome! Select your 2.4 GHz Wi-Fi network and enter your Gemini API key.");
+    drawConfigModeScreen();
   }
 
   setupWebServerRoutes();
+  updateStatusLed(true);
 
   Serial.println("  Controls: Short BOOT = Rec/Play | Hold BOOT 3s (or 'w') = Wi-Fi Setup AP | 'b' = Chime");
 }
@@ -117,37 +133,42 @@ void loop() {
     tryAutoInitOled(false);
   }
 
-  // 4. Non-blocking 3-second multi-color RGB LED blink
-  if (now - lastBlinkMs >= BLINK_MS) {
-    lastBlinkMs = now;
-    if (ledIsOn) {
-      ledIsOn = false;
-      rgbLedWrite(RGB_PIN, 0, 0, 0);
-    } else {
-      colorIndex = (colorIndex + 1) % NUM_COLORS;
-      ledIsOn = true;
-      const Color &c = COLORS[colorIndex];
-      rgbLedWrite(RGB_PIN, c.r, c.g, c.b);
-    }
-  }
+  // 4. Status RGB LED: Config=RED | WiFi+API OK=GREEN 7s then OFF | Not OK after 10s=BLUE
+  updateStatusLed();
 
-  // 5. BOOT Button (GPIO 0): Short Press (<2s) = Voice Trigger | Long Hold (>=3s) = Wi-Fi Setup AP
+  // 5. BOOT Button (GPIO 0): Short Press (<2s) = Voice Trigger (or exit Config) | Long Hold (>=3s) = Config Mode
   if (digitalRead(BOOT_BTN_PIN) == LOW) {
     delay(40);
     if (digitalRead(BOOT_BTN_PIN) == LOW) {
       uint32_t pressStart = millis();
       bool longTriggered = false;
-      bool holdHintShown = false;
+      int lastCountdownSec = -1;
 
       while (digitalRead(BOOT_BTN_PIN) == LOW) {
         uint32_t heldMs = millis() - pressStart;
-        if (heldMs >= 900 && !holdHintShown) {
-          holdHintShown = true;
-          drawStatusMessage("HOLD BOOT 3 SEC", "WiFi Setup", "Keep holding...");
+        if (heldMs >= 600 && heldMs < 3000) {
+          int remSec = (int)((3000 - heldMs + 999) / 1000);
+          if (remSec != lastCountdownSec) {
+            lastCountdownSec = remSec;
+            char line2[28];
+            if (apPortalActive && WiFi.status() == WL_CONNECTED) {
+              snprintf(line2, sizeof(line2), "Exiting in %ds...", remSec);
+              drawStatusMessage("HOLD BOOT (3s)", "Exit Config", line2);
+            } else {
+              snprintf(line2, sizeof(line2), "WiFi & API in %ds...", remSec);
+              drawStatusMessage("HOLD BOOT (3s)", "Config Mode", line2);
+            }
+          }
         }
         if (heldMs >= 3000) {
           longTriggered = true;
-          triggerWiFiSetupMode();
+          if (apPortalActive && WiFi.status() == WL_CONNECTED) {
+            stopSetupPortal();
+            playTone(659.25f, 90, 12000);
+            drawLiveDashboard();
+          } else {
+            triggerWiFiSetupMode();
+          }
           while (digitalRead(BOOT_BTN_PIN) == LOW) delay(10);
           break;
         }
@@ -155,7 +176,17 @@ void loop() {
       }
 
       if (!longTriggered) {
-        onVoiceTrigger();
+        if (apPortalActive) {
+          if (WiFi.status() == WL_CONNECTED) {
+            stopSetupPortal();
+            playTone(659.25f, 90, 12000);
+            drawLiveDashboard();
+          } else {
+            drawConfigModeScreen();
+          }
+        } else {
+          onVoiceTrigger();
+        }
       }
       restoreRgbState();
     }
@@ -171,7 +202,7 @@ void loop() {
 
   static uint32_t lastOledMs = 0;
   const uint32_t oledIntervalMs = MIC_ALWAYS_LISTEN ? 60 : 250;
-  if (oledOk && (now - lastOledMs >= oledIntervalMs)) {
+  if (oledOk && !pendingReboot && (now - lastOledMs >= oledIntervalMs)) {
     lastOledMs = now;
     drawLiveDashboard();
   }
@@ -183,18 +214,20 @@ void loop() {
                         ? WiFi.localIP().toString()
                         : (apPortalActive ? String("AP:192.168.4.1") : String("Connecting"));
 #if MIC_ALWAYS_LISTEN
-    Serial.printf("Status | WiFi:%s | OLED:%s | MIC:%s (Ch:%s, Vol:%3d%%) | SPK:%s\n",
+    Serial.printf("Status | WiFi:%s | OLED:%s | MIC:%s (Ch:%s, Vol:%3d%%) | SPK:%s | API:%s\n",
                   wifiInfo.c_str(),
                   oledOk ? "OK" : "FAIL",
                   micSignalAlive ? "OK" : "CHECK_WIRES",
                   micChannelNote,
                   micLevelPct,
-                  spkInitOk ? "OK" : "FAIL");
+                  spkInitOk ? "OK" : "FAIL",
+                  savedApiKey.length() > 0 ? "SET" : "NONE");
 #else
-    Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s\n",
+    Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s | API:%s\n",
                   wifiInfo.c_str(),
                   oledOk ? "OK" : "FAIL",
-                  spkInitOk ? "OK" : "FAIL");
+                  spkInitOk ? "OK" : "FAIL",
+                  savedApiKey.length() > 0 ? "SET" : "NONE");
 #endif
   }
 }

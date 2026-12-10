@@ -48,12 +48,18 @@ const uint8_t RGB_PIN = RGB_BUILTIN;
 const uint8_t RGB_PIN = 48;
 #endif
 
+// ==================== GEMINI API DEFAULTS ==============
+#define DEFAULT_CHAT_MODEL "gemini-2.5-flash"
+#define DEFAULT_VOICE_NAME "Kore"
+
 // ==================== AUDIO & FEATURE FLAGS ==============
-#define SAMPLE_RATE       16000
-#define REC_SECONDS       2.5f
-#define MIC_ALWAYS_LISTEN 0 // Set to 1 to re-enable continuous live mic listening & VU meter
-#define WAKE_WORD_ENABLED 0 // Reserved for Stage 7 (ESP_SR offline wake-word activation)
+#define SAMPLE_RATE                16000
+#define REC_SECONDS                2.5f
+#define DEFAULT_SPEAKER_VOLUME_PCT 20 // 0..100% output gain for MAX98357A
+#define MIC_ALWAYS_LISTEN          0  // Set to 1 to re-enable continuous live mic listening & VU meter
+#define WAKE_WORD_ENABLED          0  // Reserved for Stage 7 (ESP_SR offline wake-word activation)
 const size_t REC_SAMPLES = (size_t)(SAMPLE_RATE * REC_SECONDS);
+uint8_t speakerVolumePct = DEFAULT_SPEAKER_VOLUME_PCT;
 
 // ==================== PERIPHERAL INSTANCES ===============
 Adafruit_SH1106G display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET, 100000UL, 100000UL);
@@ -84,33 +90,33 @@ String cachedScanHtml = "";
 bool wifiConnecting         = false;
 bool apPortalActive         = false;
 bool pendingStaSwitch       = false;
+bool apUserSaved            = false;
+bool pendingReboot          = false;
 uint32_t wifiConnectStartMs = 0;
 uint32_t pendingSwitchMs    = 0;
+uint32_t pendingRebootMs    = 0;
 uint32_t lastWifiRetryMs    = 0;
+uint32_t apShutdownAtMs     = 0;
 
-// ==================== RGB BLINK STATE ====================
-const uint8_t BRIGHTNESS = 64;
-const uint32_t BLINK_MS  = 3000;
+// ==================== API RUNTIME STATE ==================
+String savedApiKey    = "";
+String savedChatModel = DEFAULT_CHAT_MODEL;
+String savedVoiceName = DEFAULT_VOICE_NAME;
+bool savedTtsEnabled  = true;
+String lastApiNotice  = "";
 
-struct Color {
-  uint8_t r, g, b;
-  const char *name;
-};
+// ==================== STATUS LED STATE ===================
+const uint8_t BRIGHTNESS          = 48;
+const uint32_t LED_READY_HOLD_MS  = 7000UL;  // Green ON for 7s when Wi-Fi + API are both OK, then OFF
+const uint32_t LED_BOOT_GRACE_MS  = 10000UL; // Wait 10s after boot before showing continuous not-ready BLUE
 
-const Color COLORS[] = {
-  {BRIGHTNESS, 0,          0,          "Red"    },
-  {0,          BRIGHTNESS, 0,          "Green"  },
-  {0,          0,          BRIGHTNESS, "Blue"   },
-  {BRIGHTNESS, BRIGHTNESS, 0,          "Yellow" },
-  {0,          BRIGHTNESS, BRIGHTNESS, "Cyan"   },
-  {BRIGHTNESS, 0,          BRIGHTNESS, "Magenta"},
-  {BRIGHTNESS, BRIGHTNESS, BRIGHTNESS, "White"  }
-};
-const size_t NUM_COLORS  = sizeof(COLORS) / sizeof(COLORS[0]);
-size_t colorIndex        = 0;
-bool ledIsOn             = true;
-uint32_t lastBlinkMs     = 0;
+uint32_t bootMs          = 0;
 uint32_t lastOledRetryMs = 0;
+bool wasSystemReady      = false;
+uint32_t readySinceMs    = 0;
+uint8_t curLedR          = 255;
+uint8_t curLedG          = 255;
+uint8_t curLedB          = 255;
 
 // ==================== MIC LIVE METRICS ===================
 int32_t dcOffset           = 0;
@@ -120,11 +126,43 @@ int micLevelPct            = 0;
 int micPeakPct             = 0;
 uint32_t lastSerialLogMs   = 0;
 
-inline void restoreRgbState() {
-  if (ledIsOn) {
-    const Color &c = COLORS[colorIndex];
-    rgbLedWrite(RGB_PIN, c.r, c.g, c.b);
+inline void updateStatusLed(bool forceWrite = false) {
+  uint32_t now = millis();
+  bool wifiOk = (WiFi.status() == WL_CONNECTED && WiFi.localIP()[0] != 0);
+  bool apiOk  = (savedApiKey.length() > 0);
+  bool systemReady = (wifiOk && apiOk);
+
+  uint8_t r = 0, g = 0, b = 0;
+
+  if (apPortalActive) {
+    // Config Mode: solid RED
+    r = BRIGHTNESS; g = 0; b = 0;
+    wasSystemReady = false;
+  } else if (systemReady) {
+    // Both Wi-Fi & API OK: solid GREEN for 7 seconds, then OFF
+    if (!wasSystemReady) {
+      wasSystemReady = true;
+      readySinceMs = now;
+    }
+    if (now - readySinceMs < LED_READY_HOLD_MS) {
+      r = 0; g = BRIGHTNESS; b = 0;
+    }
   } else {
-    rgbLedWrite(RGB_PIN, 0, 0, 0);
+    // Wi-Fi or API not OK: after 10s from boot, solid BLUE continuously
+    wasSystemReady = false;
+    if (now - bootMs >= LED_BOOT_GRACE_MS) {
+      r = 0; g = 0; b = BRIGHTNESS;
+    }
   }
+
+  if (forceWrite || r != curLedR || g != curLedG || b != curLedB) {
+    curLedR = r;
+    curLedG = g;
+    curLedB = b;
+    rgbLedWrite(RGB_PIN, r, g, b);
+  }
+}
+
+inline void restoreRgbState() {
+  updateStatusLed(true);
 }
