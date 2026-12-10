@@ -822,6 +822,156 @@ bool fetchGeminiTtsPcm(const String &model, const String &text, const String &vo
   return true;
 }
 
+static String truncateGroqTtsInput(const String &text) {
+  String t = text;
+  t.trim();
+  if (t.length() <= 195) return t;
+  int cut = 195;
+  int sp = t.lastIndexOf(' ', cut);
+  if (sp >= 80) cut = sp;
+  t = t.substring(0, cut);
+  t.trim();
+  return t;
+}
+
+bool fetchGroqTtsWav(const String &text, uint8_t *pcmBuf, size_t pcmCap,
+                      size_t &outPcmLen, int &outHttpCode, String &outErr) {
+  outPcmLen   = 0;
+  outHttpCode = 0;
+  outErr      = "";
+
+  String input = truncateGroqTtsInput(text);
+  if (input.length() == 0) {
+    outErr = "Empty Groq TTS text";
+    return false;
+  }
+
+  String body;
+  body.reserve(input.length() + 140);
+  body += "{\"model\":\"" DEFAULT_GROQ_TTS_MODEL "\",\"voice\":\"" DEFAULT_GROQ_TTS_VOICE "\",\"input\":\"";
+  body += jsonEscape(input);
+  body += "\",\"response_format\":\"wav\"}";
+
+  NetworkClientSecure tlsClient;
+  tlsClient.useBuiltinCACertBundle();
+  tlsClient.setTimeout(25000);
+
+  uint32_t t0 = millis();
+  if (!tlsClient.connect("api.groq.com", 443, 15000)) {
+    char errBuf[96] = {0};
+    tlsClient.lastError(errBuf, sizeof(errBuf));
+    outErr = (strlen(errBuf) > 0) ? String(errBuf) : String("Groq TLS connect failed");
+    return false;
+  }
+
+  String reqHdr;
+  reqHdr.reserve(300);
+  reqHdr += "POST /openai/v1/audio/speech HTTP/1.1\r\n";
+  reqHdr += "Host: api.groq.com\r\n";
+  reqHdr += "Authorization: Bearer " + savedGroqApiKey + "\r\n";
+  reqHdr += "Content-Type: application/json\r\n";
+  reqHdr += "Content-Length: " + String((unsigned long)body.length()) + "\r\n";
+  reqHdr += "Connection: close\r\n\r\n";
+
+  if (!writeAllTls(tlsClient, (const uint8_t *)reqHdr.c_str(), reqHdr.length()) ||
+      !writeAllTls(tlsClient, (const uint8_t *)body.c_str(), body.length())) {
+    tlsClient.stop();
+    outErr = "Groq TTS write failed";
+    return false;
+  }
+  tlsClient.flush();
+
+  String statusLine;
+  if (!readTlsLine(tlsClient, statusLine, 25000)) {
+    tlsClient.stop();
+    outErr = "Groq TTS timed out";
+    return false;
+  }
+
+  int sp1 = statusLine.indexOf(' ');
+  if (sp1 > 0) outHttpCode = statusLine.substring(sp1 + 1).toInt();
+
+  bool isChunked  = false;
+  long contentLen = -1;
+  String hdrLine;
+  while (readTlsLine(tlsClient, hdrLine, 5000)) {
+    if (hdrLine.length() == 0) break;
+    String lower = hdrLine;
+    lower.toLowerCase();
+    if (lower.startsWith("transfer-encoding:") && lower.indexOf("chunked") >= 0) {
+      isChunked = true;
+    } else if (lower.startsWith("content-length:")) {
+      contentLen = lower.substring(15).toInt();
+    }
+  }
+
+  if (outHttpCode != 200) {
+    String errBody;
+    errBody.reserve(1024);
+    if (contentLen > 0) {
+      readTlsExact(tlsClient, (size_t)contentLen, &errBody, 4096, 5000);
+    }
+    tlsClient.stop();
+    String apiErr = extractGeminiError(errBody);
+    outErr = "Groq HTTP " + String(outHttpCode) + (apiErr.length() ? (": " + apiErr) : "");
+    return false;
+  }
+
+  auto readRawToBuf = [&](size_t maxBytes) -> bool {
+    uint8_t buf[1024];
+    size_t got = 0;
+    uint32_t lastMs = millis();
+    while (got < maxBytes && (millis() - lastMs < 12000UL)) {
+      int avail = tlsClient.available();
+      if (avail <= 0) {
+        if (!tlsClient.connected()) break;
+        delay(2);
+        continue;
+      }
+      size_t want = maxBytes - got;
+      if (want > sizeof(buf)) want = sizeof(buf);
+      if ((size_t)avail < want) want = (size_t)avail;
+      int n = tlsClient.read(buf, want);
+      if (n <= 0) break;
+      lastMs = millis();
+      size_t space = (outPcmLen < pcmCap) ? (pcmCap - outPcmLen) : 0;
+      size_t copyN = ((size_t)n < space) ? (size_t)n : space;
+      if (copyN > 0) {
+        memcpy(pcmBuf + outPcmLen, buf, copyN);
+        outPcmLen += copyN;
+      }
+      got += (size_t)n;
+    }
+    return got > 0;
+  };
+
+  if (isChunked) {
+    String sizeLine;
+    while (readTlsLine(tlsClient, sizeLine, 12000)) {
+      int semi = sizeLine.indexOf(';');
+      if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
+      sizeLine.trim();
+      size_t chunkSz = (size_t)strtoul(sizeLine.c_str(), nullptr, 16);
+      if (chunkSz == 0) break;
+      readRawToBuf(chunkSz);
+      String crlf;
+      readTlsLine(tlsClient, crlf, 2000);
+    }
+  } else {
+    size_t target = (contentLen > 0) ? (size_t)contentLen : pcmCap;
+    readRawToBuf(target);
+  }
+  tlsClient.stop();
+
+  Serial.printf("[TTS] Groq WAV streamed (%lums) | Bytes:%u\n",
+                (unsigned long)(millis() - t0), (unsigned)outPcmLen);
+  if (outPcmLen <= 44) {
+    outErr = "Empty Groq WAV response";
+    return false;
+  }
+  return true;
+}
+
 bool speakGeminiReply(const String &replyText, String &outErr) {
   outErr = "";
   if (!spkInitOk || replyText.length() == 0) {
@@ -842,13 +992,43 @@ bool speakGeminiReply(const String &replyText, String &outErr) {
   int httpCode = 0;
   String usedModel = DEFAULT_TTS_MODEL;
 
-  bool ok = fetchGeminiTtsPcm(usedModel, replyText, savedVoiceName,
-                              pcmBuf, pcmCap, pcmLen, sampleRate, httpCode, outErr);
-  if (!ok && httpCode == 404) {
-    usedModel = "gemini-2.5-flash-preview-tts";
-    Serial.printf("[TTS] Retrying fallback model %s...\n", usedModel.c_str());
+  // Remember 404/429 per boot so subsequent turns skip directly to working fallback
+  static bool skipPrimaryTts = false;
+  static bool skipFallback25Tts = false;
+  bool ok = false;
+
+  if (!skipPrimaryTts) {
     ok = fetchGeminiTtsPcm(usedModel, replyText, savedVoiceName,
                            pcmBuf, pcmCap, pcmLen, sampleRate, httpCode, outErr);
+    if (!ok && (httpCode == 404 || httpCode == 429)) {
+      skipPrimaryTts = true;
+      Serial.printf("[TTS] %s returned %d -> skipping it until reboot.\n",
+                    usedModel.c_str(), httpCode);
+    }
+  }
+
+  if (!ok && !skipFallback25Tts && (skipPrimaryTts || httpCode == 404 || httpCode == 429)) {
+    usedModel = "gemini-2.5-flash-preview-tts";
+    ok = fetchGeminiTtsPcm(usedModel, replyText, savedVoiceName,
+                           pcmBuf, pcmCap, pcmLen, sampleRate, httpCode, outErr);
+    if (!ok && (httpCode == 404 || httpCode == 429)) {
+      skipFallback25Tts = true;
+      Serial.printf("[TTS] %s returned %d -> skipping it until reboot.\n",
+                    usedModel.c_str(), httpCode);
+    }
+  }
+
+  if (!ok && savedGroqApiKey.length() > 0) {
+    if (outErr.length() > 0) {
+      Serial.printf("[TTS] Gemini TTS unavailable (%s) -> falling back to Groq Orpheus TTS...\n",
+                    outErr.c_str());
+    }
+    usedModel = "groq:" DEFAULT_GROQ_TTS_MODEL;
+    ok = fetchGroqTtsWav(replyText, pcmBuf, pcmCap, pcmLen, httpCode, outErr);
+  }
+
+  if (!ok && outErr.length() == 0) {
+    outErr = "HTTP 429 Daily TTS quota reached";
   }
 
   if (!ok) {
@@ -872,13 +1052,15 @@ bool speakGeminiReply(const String &replyText, String &outErr) {
     bool foundData = false;
     while (off + 8 <= pcmLen) {
       uint32_t subSz = readLe32(pcmBuf + off + 4);
+      size_t rem = pcmLen - (off + 8);
       if (memcmp(pcmBuf + off, "data", 4) == 0) {
         audioPtr   = pcmBuf + off + 8;
-        audioBytes = (off + 8 + subSz <= pcmLen) ? subSz : (pcmLen - (off + 8));
+        audioBytes = (subSz <= rem) ? (size_t)subSz : rem;
         foundData  = true;
         break;
       }
-      off += 8 + subSz + (subSz & 1U);
+      if ((size_t)subSz > rem) break;
+      off += 8 + (size_t)subSz + ((size_t)subSz & 1U);
     }
     if (!foundData) {
       audioPtr   = pcmBuf + 44;

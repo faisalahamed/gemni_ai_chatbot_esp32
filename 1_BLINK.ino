@@ -23,9 +23,9 @@
 #include "board_config.h"
 #include "oled_ui.h"
 #include "audio_io.h"
+#include "wake_word.h"
 #include "storage_portal.h"
 #include "gemini_client.h"
-#include "wake_word.h"
 
 // Common entry point for both BOOT short-press (Stages 0-6) and Wake-Word (Stage 7)
 void onVoiceTrigger(bool useVadAutoStop = false) {
@@ -245,7 +245,7 @@ void loop() {
       Serial.printf("[SPK] Volume: %u%%\n", (unsigned)speakerVolumePct);
       playTone(523.25f, 80, 12000);
     } else if (cmd == 'w' || cmd == 'W') {
-      stopWakeWord();
+      pauseWakeWord();
       triggerWiFiSetupMode();
     }
   }
@@ -302,12 +302,16 @@ void loop() {
             stopSetupPortal();
             playTone(659.25f, 90, 12000);
             drawLiveDashboard();
-            if (savedWakeMode != WAKE_MODE_OFF) initWakeWord();
+            if (savedWakeMode != WAKE_MODE_OFF) {
+              if (wakeEngineRunning) resumeWakeWord();
+              else initWakeWord();
+            }
           } else {
-            stopWakeWord();
+            pauseWakeWord();
             triggerWiFiSetupMode();
           }
           while (digitalRead(BOOT_BTN_PIN) == LOW) delay(10);
+          delay(120); // Debounce mechanical release so it cannot immediately exit Config Mode
           break;
         }
         delay(15);
@@ -315,11 +319,14 @@ void loop() {
 
       if (!longTriggered) {
         if (apPortalActive) {
-          if (WiFi.status() == WL_CONNECTED) {
+          if (WiFi.status() == WL_CONNECTED && (millis() - apEnteredAtMs >= 1500UL)) {
             stopSetupPortal();
             playTone(659.25f, 90, 12000);
             drawLiveDashboard();
-            if (savedWakeMode != WAKE_MODE_OFF) initWakeWord();
+            if (savedWakeMode != WAKE_MODE_OFF) {
+              if (wakeEngineRunning) resumeWakeWord();
+              else initWakeWord();
+            }
           } else {
             drawConfigModeScreen();
           }

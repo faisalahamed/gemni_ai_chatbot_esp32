@@ -143,6 +143,7 @@ static void onSrWakeEvent(void *arg, sr_event_t event, int command_id, int phras
 }
 
 inline bool initWakeWord() {
+  if (apPortalActive) return false;
   if (wakeEngineRunning) return true;
   if (savedWakeMode == WAKE_MODE_OFF) return false;
 
@@ -236,7 +237,13 @@ inline void resumeWakeWord() {
 
 inline void stopWakeWord() {
   if (!wakeEngineRunning) return;
-  pauseWakeWord();
+  wakeFeedPaused = true;
+  sr_set_mode(SR_MODE_OFF);
+  if (wakeEnginePaused) {
+    // Unblock feed/detect tasks before sr_stop() waits on FEED_DELETED | DETECT_DELETED
+    sr_resume();
+    wakeEnginePaused = false;
+  }
   sr_stop();
   wakeEngineRunning = false;
   wakeEnginePaused = false;

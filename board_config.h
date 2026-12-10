@@ -56,6 +56,8 @@ const uint8_t RGB_PIN = 48;
 #define DEFAULT_CHAT_MODEL "gemini-3.1-flash-lite"
 #define DEFAULT_TTS_MODEL  "gemini-3.8-flash-lite-tts"
 #define DEFAULT_VOICE_NAME "Kore"
+#define DEFAULT_GROQ_TTS_MODEL "canopylabs/orpheus-v1-english"
+#define DEFAULT_GROQ_TTS_VOICE "troy"
 
 // ==================== AUDIO & FEATURE FLAGS ==============
 #define SAMPLE_RATE 16000
@@ -114,6 +116,7 @@ String cachedScanHtml = "";
 
 bool wifiConnecting = false;
 bool apPortalActive = false;
+uint32_t apEnteredAtMs = 0;
 bool pendingStaSwitch = false;
 bool apUserSaved = false;
 bool pendingReboot = false;
@@ -125,6 +128,7 @@ uint32_t apShutdownAtMs = 0;
 
 // ==================== API & WAKE RUNTIME STATE ===========
 String savedApiKey = "";
+String savedGroqApiKey = "";
 String savedChatModel = DEFAULT_CHAT_MODEL;
 String savedVoiceName = DEFAULT_VOICE_NAME;
 bool savedTtsEnabled = true;

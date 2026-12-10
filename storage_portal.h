@@ -90,6 +90,7 @@ bool isValidVoiceName(const String &v) {
 void loadApiConfig() {
   prefs.begin("api_cfg", true);
   savedApiKey      = prefs.getString("gemini_key", "");
+  savedGroqApiKey  = prefs.getString("groq_key", "");
   savedChatModel   = prefs.getString("chat_model", DEFAULT_CHAT_MODEL);
   savedVoiceName   = prefs.getString("voice_name", DEFAULT_VOICE_NAME);
   savedTtsEnabled  = prefs.getBool("tts_enabled", true);
@@ -99,6 +100,7 @@ void loadApiConfig() {
   prefs.end();
 
   savedApiKey.trim();
+  savedGroqApiKey.trim();
   savedWakePhrases.trim();
   if (!isValidChatModel(savedChatModel)) savedChatModel = DEFAULT_CHAT_MODEL;
   if (!isValidVoiceName(savedVoiceName)) savedVoiceName = DEFAULT_VOICE_NAME;
@@ -111,15 +113,19 @@ void loadApiConfig() {
 
 void saveApiConfig(const String &key, const String &model, const String &voice, bool ttsEnabled,
                    uint8_t volPct = speakerVolumePct, uint8_t wakeMode = savedWakeMode,
-                   const String &wakePhrases = savedWakePhrases) {
+                   const String &wakePhrases = savedWakePhrases,
+                   const String &groqKey = savedGroqApiKey) {
   if (volPct < 5 || volPct > 100) volPct = DEFAULT_SPEAKER_VOLUME_PCT;
   if (wakeMode > WAKE_MODE_CUSTOM) wakeMode = DEFAULT_WAKE_MODE;
   String cleanPhrases = wakePhrases;
   cleanPhrases.trim();
   if (cleanPhrases.length() == 0) cleanPhrases = DEFAULT_WAKE_PHRASES;
+  String cleanGroq = groqKey;
+  cleanGroq.trim();
 
   prefs.begin("api_cfg", false);
   prefs.putString("gemini_key", key);
+  prefs.putString("groq_key", cleanGroq);
   prefs.putString("chat_model", model);
   prefs.putString("voice_name", voice);
   prefs.putBool("tts_enabled", ttsEnabled);
@@ -129,6 +135,7 @@ void saveApiConfig(const String &key, const String &model, const String &voice, 
   prefs.end();
 
   savedApiKey      = key;
+  savedGroqApiKey  = cleanGroq;
   savedChatModel   = model;
   savedVoiceName   = voice;
   savedTtsEnabled  = ttsEnabled;
@@ -164,6 +171,8 @@ String buildStatusJson() {
   out += "\"hasSavedWifi\":" + String(savedSsid.length() > 0 ? "true" : "false") + ",";
   out += "\"apiConfigured\":" + String(savedApiKey.length() > 0 ? "true" : "false") + ",";
   out += "\"apiMasked\":\"" + jsonEscape(maskApiKey(savedApiKey)) + "\",";
+  out += "\"groqConfigured\":" + String(savedGroqApiKey.length() > 0 ? "true" : "false") + ",";
+  out += "\"groqMasked\":\"" + jsonEscape(maskApiKey(savedGroqApiKey)) + "\",";
   out += "\"model\":\"" + jsonEscape(savedChatModel) + "\",";
   out += "\"voice\":\"" + jsonEscape(savedVoiceName) + "\",";
   out += "\"tts\":" + String(savedTtsEnabled ? "true" : "false") + ",";
@@ -203,9 +212,11 @@ void refreshWiFiScanList() {
 }
 
 void startSetupPortal(const char *reasonMsg) {
+  pauseWakeWord();
   oledReplyViewer.dismiss();
   apShutdownAtMs = 0;
   apUserSaved = false;
+  apEnteredAtMs = millis();
   if (reasonMsg && strlen(reasonMsg) > 0) {
     lastWifiNotice = reasonMsg;
   }
@@ -322,6 +333,9 @@ String buildPortalHtml() {
   } else {
     page += "API Key: <span class='warn'>Not Set</span><br>";
   }
+  if (savedGroqApiKey.length() > 0) {
+    page += "Groq TTS Fallback: <span class='ok'>Configured (" + htmlEscape(maskApiKey(savedGroqApiKey)) + ")</span><br>";
+  }
   page += "Model: <b>" + htmlEscape(savedChatModel) + "</b> | Voice: <b>" + htmlEscape(savedVoiceName) + "</b> | TTS: <b>" + String(savedTtsEnabled ? "ON" : "OFF") + "</b><br>";
   page += "Wake Word: <b>" + String(savedWakeMode == WAKE_MODE_HIESP ? "Hi ESP (WakeNet9)" : (savedWakeMode == WAKE_MODE_CUSTOM ? htmlEscape(savedWakePhrases) : String("OFF (Button Only)"))) + "</b>";
   page += "</div>";
@@ -350,6 +364,12 @@ String buildPortalHtml() {
   page += (savedApiKey.length() > 0) ? "Leave blank to keep saved key" : "Paste Gemini API key (AQ.../AIza...)";
   page += "'>";
   page += "<label class='row'><input type='checkbox' onclick=\"var k=document.getElementById('apikey');k.type=this.checked?'text':'password';\"> Show API key</label>";
+
+  page += "<label for='groqkey'>Groq API Key (Optional - Auto TTS Fallback on 429)</label>";
+  page += "<input id='groqkey' name='groqkey' type='password' maxlength='128' placeholder='";
+  page += (savedGroqApiKey.length() > 0) ? "Leave blank to keep saved Groq key" : "Paste Groq API key (gsk_...)";
+  page += "'>";
+  page += "<label class='row'><input type='checkbox' onclick=\"var g=document.getElementById('groqkey');g.type=this.checked?'text':'password';\"> Show Groq key</label>";
 
   page += "<label for='model'>Chat Model</label>";
   page += "<select id='model' name='model'>";
@@ -412,6 +432,7 @@ String buildPortalHtml() {
   page += "else if(st.connecting){h+=\"Wi-Fi: <span class='warn'>Connecting to \"+esc(st.ssid)+\"...</span><br>Setup IP: <b>\"+esc(st.apIp||'0.0.0.0')+\"</b><br>\";}";
   page += "else{h+=\"Wi-Fi: <span class='warn'>Setup Hotspot (" + String(SETUP_AP_SSID) + ")</span><br>Setup IP: <b>\"+esc(st.apIp||'192.168.4.1')+\"</b><br>\";}";
   page += "h+=st.apiConfigured?\"API Key: <span class='ok'>Configured (\"+esc(st.apiMasked)+\")</span><br>\":\"API Key: <span class='warn'>Not Set</span><br>\";";
+  page += "if(st.groqConfigured){h+=\"Groq TTS Fallback: <span class='ok'>Configured (\"+esc(st.groqMasked)+\")</span><br>\";}";
   page += "h+=\"Model: <b>\"+esc(st.model)+\"</b> | Voice: <b>\"+esc(st.voice)+\"</b> | TTS: <b>\"+(st.tts?'ON':'OFF')+\"</b><br>\";";
   page += "var wm=st.wakeMode===1?'Hi ESP (WakeNet9)':(st.wakeMode===2?esc(st.wakePhrases):'OFF (Button Only)');";
   page += "h+=\"Wake Word: <b>\"+wm+\"</b>\";";
@@ -420,6 +441,7 @@ String buildPortalHtml() {
   page += "document.getElementById('clearApiBtn').style.display=st.apiConfigured?'block':'none';";
   page += "document.getElementById('pass').placeholder=st.hasSavedWifi?'Leave blank to keep saved password':'Enter Wi-Fi password';";
   page += "document.getElementById('apikey').placeholder=st.apiConfigured?'Leave blank to keep saved key':'Paste Gemini API key (AQ.../AIza...)';";
+  page += "document.getElementById('groqkey').placeholder=st.groqConfigured?'Leave blank to keep saved Groq key':'Paste Groq API key (gsk_...)';";
   page += "}";
   page += "function startPoll(){if(pollTimer)clearInterval(pollTimer);pollCount=0;pollTimer=setInterval(function(){pollCount++;";
   page += "req('GET','/api/status',null,4000,function(ok,txt){if(!ok){if(pollCount>=15){clearInterval(pollTimer);pollTimer=null;}return;}";
@@ -434,13 +456,13 @@ String buildPortalHtml() {
   page += "function toggleWakeBox(){document.getElementById('wakePhraseBox').style.display=(document.getElementById('wakeMode').value==='2')?'block':'none';}";
   page += "document.getElementById('setupForm').onsubmit=function(e){if(e&&e.preventDefault)e.preventDefault();";
   page += "var btn=document.getElementById('saveBtn');btn.disabled=true;btn.innerHTML='Saving...';";
-  page += "var kv=['ajax=1','ssid='+encodeURIComponent(document.getElementById('ssid').value),'pass='+encodeURIComponent(document.getElementById('pass').value),'apikey='+encodeURIComponent(document.getElementById('apikey').value),'model='+encodeURIComponent(document.getElementById('model').value),'voice='+encodeURIComponent(document.getElementById('voice').value),'vol='+encodeURIComponent(document.getElementById('vol').value),'wakeMode='+encodeURIComponent(document.getElementById('wakeMode').value),'wakePhrases='+encodeURIComponent(document.getElementById('wakePhrases').value)];";
+  page += "var kv=['ajax=1','ssid='+encodeURIComponent(document.getElementById('ssid').value),'pass='+encodeURIComponent(document.getElementById('pass').value),'apikey='+encodeURIComponent(document.getElementById('apikey').value),'groqkey='+encodeURIComponent(document.getElementById('groqkey').value),'model='+encodeURIComponent(document.getElementById('model').value),'voice='+encodeURIComponent(document.getElementById('voice').value),'vol='+encodeURIComponent(document.getElementById('vol').value),'wakeMode='+encodeURIComponent(document.getElementById('wakeMode').value),'wakePhrases='+encodeURIComponent(document.getElementById('wakePhrases').value)];";
   page += "if(document.getElementById('openNet').checked)kv.push('openNet=1');";
   page += "if(document.getElementById('tts').checked)kv.push('tts=1');";
   page += "req('POST','/save',kv.join('&'),8000,function(ok,txt){";
   page += "if(!ok){btn.disabled=false;btn.innerHTML='Save Settings';showMsg('Save timed out or connection lost. Check OLED screen for status.',false);return;}";
   page += "try{var d=JSON.parse(txt);if(d.status)renderStatus(d.status);showMsg(esc(d.message||'Saved.'),!!d.ok);";
-  page += "if(d.ok){document.getElementById('pass').value='';document.getElementById('apikey').value='';document.getElementById('openNet').checked=false;}";
+  page += "if(d.ok){document.getElementById('pass').value='';document.getElementById('apikey').value='';document.getElementById('groqkey').value='';document.getElementById('openNet').checked=false;}";
   page += "if(d.rebooting){if(pollTimer){clearInterval(pollTimer);pollTimer=null;}btn.disabled=true;btn.innerHTML='Rebooting...';}";
   page += "else{btn.disabled=false;btn.innerHTML='Save Settings';if(d.wifiReconnecting)startPoll();}";
   page += "}catch(err){btn.disabled=false;btn.innerHTML='Save Settings';showMsg('Saved.',true);}});return false;};";
@@ -468,6 +490,7 @@ void setupWebServerRoutes() {
     String pass  = webServer.arg("pass");
     bool openNet = webServer.hasArg("openNet");
     String key   = webServer.arg("apikey");
+    String gKey  = webServer.arg("groqkey");
     String model = webServer.arg("model");
     String voice = webServer.arg("voice");
     bool tts     = webServer.hasArg("tts");
@@ -484,6 +507,7 @@ void setupWebServerRoutes() {
 
     ssid.trim();
     key.trim();
+    gKey.trim();
     model.trim();
     voice.trim();
 
@@ -494,8 +518,10 @@ void setupWebServerRoutes() {
     String msg = "";
 
     // 1. Update Gemini API & Audio settings (preserving savedApiKey when left blank)
-    String finalKey = (key.length() > 0) ? key : savedApiKey;
+    String finalKey  = (key.length() > 0) ? key : savedApiKey;
+    String finalGroq = (gKey.length() > 0) ? gKey : savedGroqApiKey;
     bool apiChanged = (key.length() > 0) ||
+                      (gKey.length() > 0) ||
                       (model != savedChatModel) ||
                       (voice != savedVoiceName) ||
                       (tts != savedTtsEnabled) ||
@@ -504,7 +530,7 @@ void setupWebServerRoutes() {
                       (wPhrases != savedWakePhrases);
 
     if (apiChanged) {
-      saveApiConfig(finalKey, model, voice, tts, volPct, wMode, wPhrases);
+      saveApiConfig(finalKey, model, voice, tts, volPct, wMode, wPhrases, finalGroq);
       Serial.printf("[API] Saved config: Key=%s | Model=%s | Voice=%s | TTS=%s | Vol=%u%%\n",
                     savedApiKey.length() > 0 ? maskApiKey(savedApiKey).c_str() : "NONE",
                     savedChatModel.c_str(),
