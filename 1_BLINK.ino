@@ -118,7 +118,7 @@ void setup() {
   setupWebServerRoutes();
   updateStatusLed(true);
 
-  Serial.println("  Controls: Short BOOT = Ask Gemini | Hold BOOT 3s ('w') = Config | 't' = API Ping | 'r' = Rec/Play | 'c' = Clear Chat | 's' = Status | 'b' = Chime");
+  Serial.println("  Controls: Short BOOT = Ask Gemini | Hold BOOT 3s ('w') = Config | 't' = API Ping | 'v' = TTS Test | 'r' = Rec/Play | 'c' = Clear Chat | 's' = Status | 'b' = Chime");
 }
 
 void printCurrentStatus() {
@@ -149,7 +149,7 @@ void loop() {
   // 1. Handle Web Portal, Captive DNS, and Non-Blocking Wi-Fi Reconnects
   updateWiFiManager();
 
-  // 2. Serial commands: 't' = API ping, 'r' = local rec/play, 'c' = clear chat, 's' = status, 'w' = Config AP, 'b' = chime
+  // 2. Serial commands: 't' = API ping, 'v' = TTS test, 'r' = local rec/play, 'c' = clear chat, 's' = status, 'w' = Config AP, 'b' = chime
   while (Serial.available()) {
     char cmd = (char)Serial.read();
     if (cmd == 'b' || cmd == 'B') {
@@ -160,6 +160,9 @@ void loop() {
       restoreRgbState();
     } else if (cmd == 't' || cmd == 'T') {
       runGeminiPingTest();
+      restoreRgbState();
+    } else if (cmd == 'v' || cmd == 'V') {
+      runGeminiTtsTest();
       restoreRgbState();
     } else if (cmd == 'c' || cmd == 'C') {
       clearChatHistory();

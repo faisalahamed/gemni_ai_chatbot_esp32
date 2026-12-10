@@ -150,29 +150,29 @@ Base firmware: [1_BLINK.ino](1_BLINK.ino) · Hardware reference: [BOARD_DETAILS.
 - [x] Render the text reply on the OLED **immediately after Call 1 completes**, before Call 2 (TTS) starts.
 
 ### Stage 4 Verification
-- [ ] Test a short 1-page reply (`<= 84` chars) and confirm clean layout and spacing.
-- [ ] Test a multi-page reply (`2–3` pages) and confirm clean word wrapping and page transitions (`1/3`, `2/3`, `3/3`).
+- [x] Test a short 1-page reply (`<= 84` chars) and confirm clean layout and spacing.
+- [x] Test a multi-page reply (`2–3` pages) and confirm clean word wrapping and page transitions (`1/3`, `2/3`, `3/3`).
 
 ---
 
 ## Stage 5 — HTTPS Call 2: Speak Reply via Gemini TTS on MAX98357A
 
-**Goal:** Convert Gemini's text reply to speech via `gemini-2.5-flash-preview-tts` and play it on the MAX98357A while the reply text stays readable on the OLED.
+**Goal:** Convert Gemini's text reply to speech via `gemini-3.8-flash-lite-tts` (with `gemini-2.5-flash-preview-tts` fallback) and play it on the MAX98357A while the reply text stays readable on the OLED.
 
 ### Tasks
-- [ ] When `tts_enabled` is `true`, send `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent` with `x-goog-api-key` and:
+- [x] When `tts_enabled` is `true`, send `POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash-lite-tts:generateContent` with `x-goog-api-key` and:
   - `contents[0].parts[0].text`: JSON-escaped reply text
   - `generationConfig.responseModalities`: `["AUDIO"]`
   - `generationConfig.speechConfig.voiceConfig.prebuiltVoiceConfig.voiceName`: saved voice (`"Kore"` default)
-- [ ] Stream-parse the HTTPS response directly into a PSRAM PCM buffer:
+- [x] Stream-parse the HTTPS response directly into a PSRAM PCM buffer:
   - Scan incoming stream for `"data": "` (handling HTTP chunked transfer encoding if active) and feed Base64 chunks into `mbedtls_base64_decode()` inside PSRAM—never loading the whole JSON audio payload into internal SRAM.
-- [ ] Inspect decoded audio bytes:
+- [x] Inspect decoded audio bytes:
   - If `"RIFF"` header is present, read sample rate from the 44-byte WAV header and skip the header; otherwise treat as raw **24,000 Hz, 16-bit signed little-endian mono PCM**.
-- [ ] Play via MAX98357A in `audio_io.h`:
+- [x] Play via MAX98357A in `audio_io.h`:
   - Switch TX rate: `i2sSpk.configureTX(ttsSampleRate, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO)`.
   - Duplicate mono PCM to `[s, s]` stereo frames with fade-in/out and trailing silence, pumping `oledReplyViewer.update()` between 256-frame writes so OLED pages keep advancing while speaking.
   - Restore `i2sSpk.configureTX(SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO)` (`16000 Hz`) afterward.
-- [ ] Graceful fallback: If TTS is disabled in Web UI or returns `HTTP 429` (daily TTS quota reached), skip playback cleanly and keep the reply on the OLED.
+- [x] Graceful fallback: If TTS is disabled in Web UI or returns `HTTP 429` (daily TTS quota reached), skip playback cleanly and keep the reply on the OLED.
 
 ### Stage 5 Verification
 - [ ] Ask a spoken question via `BOOT` → verify OLED shows the answer right after Call 1 and speaker speaks the exact reply at natural pitch/speed.

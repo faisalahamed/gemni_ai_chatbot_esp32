@@ -71,6 +71,57 @@ void playPcm16Mono(const int16_t *samples, size_t count) {
   i2sSpk.write((const uint8_t *)stereoOut, sizeof(stereoOut));
 }
 
+void playTtsPcm16Mono(const int16_t *samples, size_t count, uint32_t sampleRate) {
+  if (!spkInitOk || !samples || count == 0)
+    return;
+
+  if (sampleRate < 8000 || sampleRate > 48000) {
+    sampleRate = 24000;
+  }
+
+  i2sSpk.configureTX(sampleRate, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+
+  int16_t stereoOut[256 * 2];
+  size_t played = 0;
+  size_t fadeFrames = sampleRate / 100; // ~10ms click-free fade
+  if (fadeFrames == 0) fadeFrames = 1;
+  uint32_t startMs = millis();
+
+  while (played < count) {
+    size_t n = count - played;
+    if (n > 256) n = 256;
+
+    for (size_t i = 0; i < n; i++) {
+      size_t idx = played + i;
+      float env = 1.0f;
+      if (idx < fadeFrames) {
+        env = (float)idx / (float)fadeFrames;
+      } else if ((count - idx) < fadeFrames) {
+        env = (float)(count - idx) / (float)fadeFrames;
+      }
+      int16_t s = applySpeakerVolume((int16_t)((float)samples[idx] * env));
+      stereoOut[2 * i]     = s;
+      stereoOut[2 * i + 1] = s;
+    }
+
+    i2sSpk.write((const uint8_t *)stereoOut, n * 2 * sizeof(int16_t));
+    played += n;
+    oledReplyViewer.update();
+
+    if ((millis() - startMs >= 250) && digitalRead(BOOT_BTN_PIN) == LOW) {
+      delay(20);
+      if (digitalRead(BOOT_BTN_PIN) == LOW) {
+        while (digitalRead(BOOT_BTN_PIN) == LOW) delay(10);
+        break;
+      }
+    }
+  }
+
+  memset(stereoOut, 0, sizeof(stereoOut));
+  i2sSpk.write((const uint8_t *)stereoOut, sizeof(stereoOut));
+  i2sSpk.configureTX(SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+}
+
 // ==================== MIC READER & VAD ===================
 bool startMicInput() {
   if (micActive)

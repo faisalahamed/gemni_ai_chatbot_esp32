@@ -92,6 +92,13 @@ String jsonUnescapeString(const String &raw) {
             out += "...";
           } else if (cp == 0x00A0) {
             out += ' ';
+          } else if (cp >= 0x0080 && cp <= 0x07FF) {
+            out += (char)(0xC0 | ((cp >> 6) & 0x1F));
+            out += (char)(0x80 | (cp & 0x3F));
+          } else if (cp >= 0x0800 && cp <= 0xFFFF) {
+            out += (char)(0xE0 | ((cp >> 12) & 0x0F));
+            out += (char)(0x80 | ((cp >> 6) & 0x3F));
+            out += (char)(0x80 | (cp & 0x3F));
           }
         }
         break;
@@ -412,7 +419,7 @@ String buildGeminiPrefix(bool includeHistory) {
 
   String p;
   p.reserve(768);
-  p += "{\"systemInstruction\":{\"parts\":[{\"text\":\"You are a helpful desktop voice assistant. Answer directly in 1 to 3 short, clear plain-text sentences. Do not use Markdown, asterisks, bullet points, or emojis.\"}]},\"contents\":[";
+  p += "{\"systemInstruction\":{\"parts\":[{\"text\":\"You are a helpful desktop voice assistant. Reply in the same language the user spoke. Answer directly in 1 to 3 short, clear plain-text sentences. Do not use Markdown, asterisks, bullet points, or emojis.\"}]},\"contents\":[";
 
   if (includeHistory) {
     for (size_t i = 0; i < chatTurnCount; i++) {
@@ -512,7 +519,385 @@ bool askGeminiVoice(const uint8_t *wavData, size_t wavLen, String &outReply, Str
   return false;
 }
 
-// ==================== STAGE 3 INTERACTIVE FLOWS ==========
+// ==================== GEMINI TTS STREAMING (STAGE 5) =====
+inline bool isBase64Char(char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+         (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+}
+
+uint32_t parseRateFromMimeMeta(const String &meta) {
+  int rPos = meta.indexOf("rate=");
+  if (rPos < 0) return 24000;
+  uint32_t r = (uint32_t)meta.substring(rPos + 5).toInt();
+  if (r < 8000 || r > 48000) return 24000;
+  return r;
+}
+
+struct TtsStreamParser {
+  enum State { SCAN_DATA, FIND_COLON, FIND_OPEN_QUOTE, DECODE_B64, DONE };
+
+  State state = SCAN_DATA;
+  char tail[7] = {0};
+  size_t tailLen = 0;
+
+  String metaSnippet;
+  char b64Acc[1024];
+  size_t b64AccLen = 0;
+
+  uint8_t *pcmBuf = nullptr;
+  size_t pcmCap   = 0;
+  size_t pcmLen   = 0;
+  uint32_t lastUiPumpMs = 0;
+
+  void init(uint8_t *buf, size_t cap) {
+    state = SCAN_DATA;
+    memset(tail, 0, sizeof(tail));
+    tailLen = 0;
+    metaSnippet = "";
+    metaSnippet.reserve(600);
+    b64AccLen = 0;
+    pcmBuf = buf;
+    pcmCap = cap;
+    pcmLen = 0;
+    lastUiPumpMs = millis();
+  }
+
+  void flushB64() {
+    if (b64AccLen == 0 || !pcmBuf) return;
+    size_t usable = b64AccLen - (b64AccLen % 4);
+    if (usable == 0) {
+      b64AccLen = 0;
+      return;
+    }
+    uint8_t tmp[768];
+    size_t decodedLen = 0;
+    int rc = mbedtls_base64_decode(tmp, sizeof(tmp), &decodedLen,
+                                   (const unsigned char *)b64Acc, usable);
+    if (rc == 0 && decodedLen > 0 && pcmLen < pcmCap) {
+      size_t room = pcmCap - pcmLen;
+      size_t take = (decodedLen < room) ? decodedLen : room;
+      memcpy(pcmBuf + pcmLen, tmp, take);
+      pcmLen += take;
+    }
+    b64AccLen = 0;
+  }
+
+  void feedByte(uint8_t ch) {
+    if (state == DONE) return;
+
+    if (state == SCAN_DATA) {
+      if (metaSnippet.length() < 600) metaSnippet += (char)ch;
+      if (tailLen < 6) {
+        tail[tailLen++] = (char)ch;
+      } else {
+        memmove(tail, tail + 1, 5);
+        tail[5] = (char)ch;
+      }
+      tail[tailLen] = '\0';
+      if (tailLen == 6 && strcmp(tail, "\"data\"") == 0) {
+        state = FIND_COLON;
+      }
+      return;
+    }
+
+    if (state == FIND_COLON) {
+      if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') return;
+      if (ch == ':') state = FIND_OPEN_QUOTE;
+      else state = SCAN_DATA;
+      return;
+    }
+
+    if (state == FIND_OPEN_QUOTE) {
+      if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') return;
+      if (ch == '"') state = DECODE_B64;
+      else state = SCAN_DATA;
+      return;
+    }
+
+    if (state == DECODE_B64) {
+      if (ch == '"') {
+        flushB64();
+        state = DONE;
+        return;
+      }
+      if (isBase64Char((char)ch)) {
+        b64Acc[b64AccLen++] = (char)ch;
+        if (b64AccLen >= sizeof(b64Acc)) {
+          flushB64();
+          uint32_t now = millis();
+          if (now - lastUiPumpMs >= 100) {
+            lastUiPumpMs = now;
+            oledReplyViewer.update();
+          }
+        }
+      }
+    }
+  }
+
+  void feed(const uint8_t *buf, size_t n) {
+    for (size_t i = 0; i < n && state != DONE; i++) {
+      feedByte(buf[i]);
+    }
+  }
+};
+
+bool readTlsIntoParser(NetworkClientSecure &client, size_t bytesNeeded,
+                       TtsStreamParser &parser, uint32_t timeoutMs) {
+  uint8_t buf[512];
+  size_t remaining = bytesNeeded;
+  uint32_t lastDataMs = millis();
+
+  while (remaining > 0 && parser.state != TtsStreamParser::DONE) {
+    int avail = client.available();
+    if (avail > 0) {
+      size_t toRead = remaining;
+      if (toRead > sizeof(buf)) toRead = sizeof(buf);
+      if (toRead > (size_t)avail) toRead = (size_t)avail;
+      int n = client.read(buf, toRead);
+      if (n > 0) {
+        parser.feed(buf, (size_t)n);
+        remaining -= (size_t)n;
+        lastDataMs = millis();
+      }
+    } else {
+      if (!client.connected()) return false;
+      if (millis() - lastDataMs > timeoutMs) return false;
+      delay(2);
+    }
+  }
+  return true;
+}
+
+bool fetchGeminiTtsPcm(const String &model, const String &text, const String &voiceName,
+                       uint8_t *pcmBuf, size_t pcmCap, size_t &outPcmLen,
+                       uint32_t &outSampleRate, int &outHttpCode, String &outErr) {
+  outPcmLen     = 0;
+  outSampleRate = 24000;
+  outHttpCode   = 0;
+  outErr        = "";
+
+  String host = getGeminiHost(savedApiKey);
+  String path = getGeminiGeneratePath(savedApiKey, model);
+
+  String body;
+  body.reserve(text.length() + 260);
+  body += "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"";
+  body += jsonEscape(text);
+  body += "\"}]}],\"generationConfig\":{\"responseModalities\":[\"AUDIO\"],\"speechConfig\":{\"voiceConfig\":{\"prebuiltVoiceConfig\":{\"voiceName\":\"";
+  body += jsonEscape(voiceName);
+  body += "\"}}}}}";
+
+  NetworkClientSecure tlsClient;
+  tlsClient.useBuiltinCACertBundle();
+  tlsClient.setTimeout(25000);
+
+  uint32_t t0 = millis();
+  if (!tlsClient.connect(host.c_str(), 443, 15000)) {
+    char errBuf[96] = {0};
+    tlsClient.lastError(errBuf, sizeof(errBuf));
+    outErr = (strlen(errBuf) > 0) ? String(errBuf) : String("TTS TLS connect failed");
+    return false;
+  }
+
+  String reqHdr;
+  reqHdr.reserve(280);
+  reqHdr += "POST " + path + " HTTP/1.1\r\n";
+  reqHdr += "Host: " + host + "\r\n";
+  reqHdr += "x-goog-api-key: " + savedApiKey + "\r\n";
+  reqHdr += "Content-Type: application/json\r\n";
+  reqHdr += "Content-Length: " + String((unsigned long)body.length()) + "\r\n";
+  reqHdr += "Connection: close\r\n\r\n";
+
+  if (!writeAllTls(tlsClient, (const uint8_t *)reqHdr.c_str(), reqHdr.length()) ||
+      !writeAllTls(tlsClient, (const uint8_t *)body.c_str(), body.length())) {
+    tlsClient.stop();
+    outErr = "TTS write failed";
+    return false;
+  }
+  tlsClient.flush();
+
+  String statusLine;
+  if (!readTlsLine(tlsClient, statusLine, 25000)) {
+    tlsClient.stop();
+    outErr = "TTS response timed out";
+    return false;
+  }
+
+  int sp1 = statusLine.indexOf(' ');
+  if (sp1 > 0) outHttpCode = statusLine.substring(sp1 + 1).toInt();
+
+  bool isChunked  = false;
+  long contentLen = -1;
+  String hdrLine;
+  while (readTlsLine(tlsClient, hdrLine, 5000)) {
+    if (hdrLine.length() == 0) break;
+    String lower = hdrLine;
+    lower.toLowerCase();
+    if (lower.startsWith("transfer-encoding:") && lower.indexOf("chunked") >= 0) {
+      isChunked = true;
+    } else if (lower.startsWith("content-length:")) {
+      contentLen = lower.substring(15).toInt();
+    }
+  }
+
+  if (outHttpCode != 200) {
+    String errBody;
+    errBody.reserve(1024);
+    if (isChunked) {
+      String sizeLine;
+      while (readTlsLine(tlsClient, sizeLine, 5000)) {
+        int semi = sizeLine.indexOf(';');
+        if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
+        sizeLine.trim();
+        size_t chunkSz = (size_t)strtoul(sizeLine.c_str(), nullptr, 16);
+        if (chunkSz == 0) break;
+        if (!readTlsExact(tlsClient, chunkSz, &errBody, 4096, 5000)) break;
+        String crlf;
+        readTlsLine(tlsClient, crlf, 1000);
+      }
+    } else if (contentLen > 0) {
+      readTlsExact(tlsClient, (size_t)contentLen, &errBody, 4096, 5000);
+    }
+    tlsClient.stop();
+    String apiErr = extractGeminiError(errBody);
+    outErr = "HTTP " + String(outHttpCode) + (apiErr.length() ? (": " + apiErr) : "");
+    return false;
+  }
+
+  TtsStreamParser *parser = new TtsStreamParser();
+  if (!parser) {
+    tlsClient.stop();
+    outErr = "TTS parser alloc failed";
+    return false;
+  }
+  parser->init(pcmBuf, pcmCap);
+
+  if (isChunked) {
+    String sizeLine;
+    while (parser->state != TtsStreamParser::DONE && readTlsLine(tlsClient, sizeLine, 12000)) {
+      int semi = sizeLine.indexOf(';');
+      if (semi >= 0) sizeLine = sizeLine.substring(0, semi);
+      sizeLine.trim();
+      if (sizeLine.length() == 0) continue;
+      size_t chunkSz = (size_t)strtoul(sizeLine.c_str(), nullptr, 16);
+      if (chunkSz == 0) break;
+      if (!readTlsIntoParser(tlsClient, chunkSz, *parser, 12000)) break;
+      String crlf;
+      readTlsLine(tlsClient, crlf, 2000);
+    }
+  } else if (contentLen > 0) {
+    readTlsIntoParser(tlsClient, (size_t)contentLen, *parser, 12000);
+  } else {
+    uint8_t buf[512];
+    uint32_t lastDataMs = millis();
+    while (parser->state != TtsStreamParser::DONE && (millis() - lastDataMs < 12000UL)) {
+      int avail = tlsClient.available();
+      if (avail > 0) {
+        size_t toRead = ((size_t)avail > sizeof(buf)) ? sizeof(buf) : (size_t)avail;
+        int n = tlsClient.read(buf, toRead);
+        if (n > 0) {
+          parser->feed(buf, (size_t)n);
+          lastDataMs = millis();
+        }
+      } else {
+        if (!tlsClient.connected()) break;
+        delay(2);
+      }
+    }
+  }
+
+  tlsClient.stop();
+  outPcmLen     = parser->pcmLen;
+  outSampleRate = parseRateFromMimeMeta(parser->metaSnippet);
+  uint32_t dt   = millis() - t0;
+  delete parser;
+
+  Serial.printf("[TTS] Streamed (%lums) | Rate:%uHz | Decoded:%u B\n",
+                (unsigned long)dt, (unsigned)outSampleRate, (unsigned)outPcmLen);
+
+  if (outPcmLen == 0) {
+    outErr = "No audio data in TTS response";
+    return false;
+  }
+  return true;
+}
+
+bool speakGeminiReply(const String &replyText, String &outErr) {
+  outErr = "";
+  if (!spkInitOk || replyText.length() == 0) {
+    outErr = "Speaker not ready or empty text";
+    return false;
+  }
+
+  bool usePsram = psramFound() && (ESP.getFreePsram() > 1500000);
+  size_t pcmCap = usePsram ? (1024UL * 1024UL) : (64UL * 1024UL);
+  uint8_t *pcmBuf = usePsram ? (uint8_t *)ps_malloc(pcmCap) : (uint8_t *)malloc(pcmCap);
+  if (!pcmBuf) {
+    outErr = "Out of PSRAM/Heap for TTS buffer";
+    return false;
+  }
+
+  size_t pcmLen = 0;
+  uint32_t sampleRate = 24000;
+  int httpCode = 0;
+  String usedModel = DEFAULT_TTS_MODEL;
+
+  bool ok = fetchGeminiTtsPcm(usedModel, replyText, savedVoiceName,
+                              pcmBuf, pcmCap, pcmLen, sampleRate, httpCode, outErr);
+  if (!ok && httpCode == 404) {
+    usedModel = "gemini-2.5-flash-preview-tts";
+    Serial.printf("[TTS] Retrying fallback model %s...\n", usedModel.c_str());
+    ok = fetchGeminiTtsPcm(usedModel, replyText, savedVoiceName,
+                           pcmBuf, pcmCap, pcmLen, sampleRate, httpCode, outErr);
+  }
+
+  if (!ok) {
+    free(pcmBuf);
+    return false;
+  }
+
+  auto readLe32 = [](const uint8_t *p) -> uint32_t {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+  };
+
+  const uint8_t *audioPtr = pcmBuf;
+  size_t audioBytes       = pcmLen;
+  uint32_t playRate       = sampleRate;
+
+  if (pcmLen >= 44 && memcmp(pcmBuf, "RIFF", 4) == 0 && memcmp(pcmBuf + 8, "WAVE", 4) == 0) {
+    uint32_t wavRate = readLe32(pcmBuf + 24);
+    if (wavRate >= 8000 && wavRate <= 48000) playRate = wavRate;
+
+    size_t off = 12;
+    bool foundData = false;
+    while (off + 8 <= pcmLen) {
+      uint32_t subSz = readLe32(pcmBuf + off + 4);
+      if (memcmp(pcmBuf + off, "data", 4) == 0) {
+        audioPtr   = pcmBuf + off + 8;
+        audioBytes = (off + 8 + subSz <= pcmLen) ? subSz : (pcmLen - (off + 8));
+        foundData  = true;
+        break;
+      }
+      off += 8 + subSz + (subSz & 1U);
+    }
+    if (!foundData) {
+      audioPtr   = pcmBuf + 44;
+      audioBytes = pcmLen - 44;
+    }
+  }
+
+  Serial.printf("[TTS] Playing %u B (%.1fs @ %u Hz) via %s...\n",
+                (unsigned)audioBytes, (audioBytes / 2.0f) / (float)playRate,
+                (unsigned)playRate, usedModel.c_str());
+
+  rgbLedWrite(RGB_PIN, 0, BRIGHTNESS, 0);
+  playTtsPcm16Mono((const int16_t *)audioPtr, audioBytes / 2, playRate);
+
+  free(pcmBuf);
+  return true;
+}
+
+// ==================== STAGE 3 & 5 INTERACTIVE FLOWS ======
 void runGeminiPingTest() {
   Serial.println("\n>>> STAGE 3: Gemini API Text Ping ('t') <<<");
   if (WiFi.status() != WL_CONNECTED) {
@@ -617,10 +1002,6 @@ void runVoiceToGemini() {
   uint32_t dt = millis() - t0;
 
   if (ok) {
-    rgbLedWrite(RGB_PIN, 0, BRIGHTNESS, 0);
-    playTone(659.25f, 80, 12000);
-    playTone(880.00f, 100, 12000);
-
     Serial.println("=============================================");
     Serial.printf(">>> GEMINI REPLY (%lu ms, turn %u/%u):\n",
                   (unsigned long)dt, (unsigned)(chatTurnCount / 2), (unsigned)(MAX_CHAT_TURNS / 2));
@@ -629,7 +1010,23 @@ void runVoiceToGemini() {
                   (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
     Serial.println("=============================================\n");
 
-    oledReplyViewer.start(reply, false);
+    bool willSpeak = (savedTtsEnabled && spkInitOk);
+    oledReplyViewer.start(reply, willSpeak);
+
+    if (willSpeak) {
+      String ttsErr;
+      if (!speakGeminiReply(reply, ttsErr)) {
+        Serial.printf("[TTS] Skipped/Fallback to OLED: %s\n", ttsErr.c_str());
+        rgbLedWrite(RGB_PIN, 0, BRIGHTNESS, 0);
+        playTone(659.25f, 80, 12000);
+        playTone(880.00f, 100, 12000);
+      }
+      oledReplyViewer.setSpeaking(false);
+    } else {
+      rgbLedWrite(RGB_PIN, 0, BRIGHTNESS, 0);
+      playTone(659.25f, 80, 12000);
+      playTone(880.00f, 100, 12000);
+    }
   } else {
     rgbLedWrite(RGB_PIN, BRIGHTNESS, BRIGHTNESS, 0);
     playTone(330.0f, 150, 12000);
@@ -638,4 +1035,26 @@ void runVoiceToGemini() {
     drawStatusMessage("GEMINI ERROR", "FAILED", errPreview.c_str());
     delay(2500);
   }
+}
+
+void runGeminiTtsTest() {
+  Serial.println("\n>>> STAGE 5: Gemini TTS Test ('v') <<<");
+  if (WiFi.status() != WL_CONNECTED || savedApiKey.length() == 0) {
+    Serial.println("[TTS] Wi-Fi or API key not ready.");
+    drawStatusMessage("TTS TEST", "NOT READY", "Check WiFi & API Key");
+    delay(1500);
+    return;
+  }
+
+  String sample = "Hello! Your ESP32 desktop voice assistant is ready.";
+  oledReplyViewer.start(sample, true);
+  String ttsErr;
+  if (!speakGeminiReply(sample, ttsErr)) {
+    Serial.printf("[TTS] FAIL: %s\n", ttsErr.c_str());
+    rgbLedWrite(RGB_PIN, BRIGHTNESS, BRIGHTNESS, 0);
+    playTone(330.0f, 150, 12000);
+  }
+  oledReplyViewer.setSpeaking(false);
+  Serial.printf("[MEM] After TTS -> Free Heap: %u B | Free PSRAM: %u B\n",
+                (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
 }

@@ -162,29 +162,150 @@ void drawConfigModeScreen() {
 }
 
 // ==================== REPLY TEXT SANITIZER & VIEWER ======
+uint32_t decodeUtf8At(const String &s, size_t idx, size_t &byteLen) {
+  byteLen = 1;
+  if (idx >= s.length()) return 0;
+  uint8_t b0 = (uint8_t)s[idx];
+  if (b0 < 0x80) return b0;
+  if ((b0 & 0xE0) == 0xC0 && idx + 1 < s.length()) {
+    byteLen = 2;
+    return ((uint32_t)(b0 & 0x1F) << 6) | ((uint32_t)((uint8_t)s[idx + 1] & 0x3F));
+  }
+  if ((b0 & 0xF0) == 0xE0 && idx + 2 < s.length()) {
+    byteLen = 3;
+    return ((uint32_t)(b0 & 0x0F) << 12) |
+           ((uint32_t)((uint8_t)s[idx + 1] & 0x3F) << 6) |
+           ((uint32_t)((uint8_t)s[idx + 2] & 0x3F));
+  }
+  if ((b0 & 0xF8) == 0xF0 && idx + 3 < s.length()) {
+    byteLen = 4;
+    return ((uint32_t)(b0 & 0x07) << 18) |
+           ((uint32_t)((uint8_t)s[idx + 1] & 0x3F) << 12) |
+           ((uint32_t)((uint8_t)s[idx + 2] & 0x3F) << 6) |
+           ((uint32_t)((uint8_t)s[idx + 3] & 0x3F));
+  }
+  return 0;
+}
+
+inline bool isBengaliConsonant(uint32_t cp) {
+  return (cp >= 0x0995 && cp <= 0x09B9) || (cp >= 0x09DC && cp <= 0x09DF);
+}
+
+inline bool isBengaliVowelSignOrHasanta(uint32_t cp) {
+  return (cp >= 0x09BE && cp <= 0x09CD) || cp == 0x09D7;
+}
+
+inline bool isBengaliLetter(uint32_t cp) {
+  return (cp >= 0x0985 && cp <= 0x09B9) || cp == 0x09CE || (cp >= 0x09DC && cp <= 0x09DF);
+}
+
+const char *bengaliCodepointToAscii(uint32_t cp) {
+  switch (cp) {
+    case 0x0964: return ".";
+    case 0x0965: return "..";
+    case 0x0981: return "";
+    case 0x0982: return "ng";
+    case 0x0983: return "h";
+    case 0x0985: return "o";
+    case 0x0986: return "a";
+    case 0x0987: case 0x0988: return "i";
+    case 0x0989: case 0x098A: return "u";
+    case 0x098B: return "ri";
+    case 0x098F: return "e";
+    case 0x0990: return "oi";
+    case 0x0993: return "o";
+    case 0x0994: return "ou";
+    case 0x0995: return "k";
+    case 0x0996: return "kh";
+    case 0x0997: return "g";
+    case 0x0998: return "gh";
+    case 0x0999: return "ng";
+    case 0x099A: return "ch";
+    case 0x099B: return "chh";
+    case 0x099C: return "j";
+    case 0x099D: return "jh";
+    case 0x099E: return "n";
+    case 0x099F: return "t";
+    case 0x09A0: return "th";
+    case 0x09A1: return "d";
+    case 0x09A2: return "dh";
+    case 0x09A3: return "n";
+    case 0x09A4: return "t";
+    case 0x09A5: return "th";
+    case 0x09A6: return "d";
+    case 0x09A7: return "dh";
+    case 0x09A8: return "n";
+    case 0x09AA: return "p";
+    case 0x09AB: return "f";
+    case 0x09AC: return "b";
+    case 0x09AD: return "bh";
+    case 0x09AE: return "m";
+    case 0x09AF: return "j";
+    case 0x09B0: return "r";
+    case 0x09B2: return "l";
+    case 0x09B6: case 0x09B7: return "sh";
+    case 0x09B8: return "s";
+    case 0x09B9: return "h";
+    case 0x09BC: return "";
+    case 0x09BE: return "a";
+    case 0x09BF: case 0x09C0: return "i";
+    case 0x09C1: case 0x09C2: return "u";
+    case 0x09C3: return "ri";
+    case 0x09C7: return "e";
+    case 0x09C8: return "oi";
+    case 0x09CB: return "o";
+    case 0x09CC: return "ou";
+    case 0x09CD: case 0x09D7: return "";
+    case 0x09CE: return "t";
+    case 0x09DC: return "r";
+    case 0x09DD: return "rh";
+    case 0x09DF: return "y";
+    case 0x09E6: return "0";
+    case 0x09E7: return "1";
+    case 0x09E8: return "2";
+    case 0x09E9: return "3";
+    case 0x09EA: return "4";
+    case 0x09EB: return "5";
+    case 0x09EC: return "6";
+    case 0x09ED: return "7";
+    case 0x09EE: return "8";
+    case 0x09EF: return "9";
+    default: return "";
+  }
+}
+
 String sanitizeForOled(const String &in) {
   String out;
-  out.reserve(in.length());
+  out.reserve(in.length() + 16);
   bool prevSpace = false;
 
   for (size_t i = 0; i < in.length(); i++) {
     uint8_t b = (uint8_t)in[i];
 
-    // Handle common UTF-8 punctuation sequences cleanly
-    if (b == 0xE2 && i + 2 < in.length()) {
-      uint8_t b1 = (uint8_t)in[i + 1];
-      uint8_t b2 = (uint8_t)in[i + 2];
-      if (b1 == 0x80) {
-        if (b2 == 0x98 || b2 == 0x99) { out += '\''; prevSpace = false; i += 2; continue; }
-        if (b2 == 0x9C || b2 == 0x9D) { out += '"';  prevSpace = false; i += 2; continue; }
-        if (b2 == 0x93 || b2 == 0x94) { out += '-';  prevSpace = false; i += 2; continue; }
-        if (b2 == 0xA6) { out += "..."; prevSpace = false; i += 2; continue; }
-        if (b2 == 0xA2) { out += '-';   prevSpace = false; i += 2; continue; }
+    // Handle multi-byte UTF-8 sequences (punctuation & Bengali -> Banglish)
+    if (b >= 0x80) {
+      size_t uLen = 1;
+      uint32_t cp = decodeUtf8At(in, i, uLen);
+      if (cp == 0x2018 || cp == 0x2019) { out += '\''; prevSpace = false; }
+      else if (cp == 0x201C || cp == 0x201D) { out += '"'; prevSpace = false; }
+      else if (cp == 0x2013 || cp == 0x2014) { out += '-'; prevSpace = false; }
+      else if (cp == 0x2026) { out += "..."; prevSpace = false; }
+      else if (cp == 0x2022) { out += '-'; prevSpace = false; }
+      else if (cp == 0x00A0) {
+        if (!prevSpace) { out += ' '; prevSpace = true; }
+      } else if (cp == 0x0964 || cp == 0x0965 || (cp >= 0x0980 && cp <= 0x09FF)) {
+        const char *mapped = bengaliCodepointToAscii(cp);
+        out += mapped;
+        if (isBengaliConsonant(cp) && i + uLen < in.length()) {
+          size_t nextLen = 1;
+          uint32_t nextCp = decodeUtf8At(in, i + uLen, nextLen);
+          if (isBengaliLetter(nextCp) && !isBengaliVowelSignOrHasanta(nextCp)) {
+            out += 'o';
+          }
+        }
+        if (mapped[0] != '\0') prevSpace = false;
       }
-    }
-    if (b == 0xC2 && i + 1 < in.length() && (uint8_t)in[i + 1] == 0xA0) {
-      if (!prevSpace) { out += ' '; prevSpace = true; }
-      i += 1;
+      i += (uLen > 0 ? uLen - 1 : 0);
       continue;
     }
 
@@ -197,7 +318,7 @@ String sanitizeForOled(const String &in) {
       if (!prevSpace) { out += ' '; prevSpace = true; }
       continue;
     }
-    if (b >= 0x80 || b < 0x20) {
+    if (b < 0x20) {
       continue;
     }
 
