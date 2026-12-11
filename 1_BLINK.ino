@@ -47,6 +47,7 @@ void setup() {
   digitalWrite(SPK_SD_MODE_PIN, HIGH);
 
   bootMs = millis();
+  lastActivityMs = bootMs;
   rgbLedWrite(RGB_PIN, 0, 0, 0);
   curLedR = 0;
   curLedG = 0;
@@ -187,6 +188,7 @@ void loop() {
   // 2. Serial commands: 't' = API ping, 'v' = TTS test, 'r' = local rec/play, 'c' = clear chat, 's' = status, 'w' = Config AP, 'b' = chime
   while (Serial.available()) {
     char cmd = (char)Serial.read();
+    markUserActivity();
     if (cmd == 'b' || cmd == 'B') {
       Serial.println(">>> Playing Speaker Test Chime... <<<");
       playStartupChime();
@@ -267,6 +269,7 @@ void loop() {
 
   // 2b. Hands-free Wake Word Trigger (Stage 7)
   if (wakeTriggered && !apPortalActive) {
+    markUserActivity();
     String matched = getActiveWakeLabel();
     wakeTriggered = false;
     Serial.printf("\n[WAKE] Triggered by \"%s\"!\n", matched.c_str());
@@ -274,6 +277,7 @@ void loop() {
     playWakeChime();
     onVoiceTrigger(true);
     restoreRgbState();
+    markUserActivity();
     delay(WAKE_POST_SPEAK_COOLDOWN_MS);
     resumeWakeWord();
   }
@@ -353,6 +357,7 @@ void loop() {
         }
       }
       restoreRgbState();
+      markUserActivity();
     }
   }
 

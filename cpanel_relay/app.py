@@ -24,6 +24,7 @@ ENV_GROQ_KEY = os.getenv("GROQ_API_KEY", "").strip()
 
 DEFAULT_CHAT_MODEL = os.getenv("DEFAULT_CHAT_MODEL", "gemini-3.1-flash-lite").strip()
 FALLBACK_CHAT_MODEL = os.getenv("FALLBACK_CHAT_MODEL", "gemini-3.5-flash-lite").strip()
+WHISPER_MODEL = os.getenv("WHISPER_MODEL", "whisper-large-v3").strip()
 
 EDGE_VOICE_EN = os.getenv("EDGE_VOICE_EN", "en-US-AriaNeural").strip()
 EDGE_VOICE_BN = os.getenv("EDGE_VOICE_BN", "bn-BD-NabanitaNeural").strip()
@@ -108,13 +109,19 @@ def synthesize_edge_tts_mp3(text: str, voice: str) -> bytes:
         return asyncio.run(_edge_tts_bytes(clean, voice))
 
 
-def groq_whisper_transcribe(wav_bytes: bytes, groq_key: str) -> Tuple[int, str, str]:
+def groq_whisper_transcribe(wav_bytes: bytes, groq_key: str, lang_hint: str = "") -> Tuple[int, str, str]:
     url = "https://api.groq.com/openai/v1/audio/transcriptions"
     headers = {"Authorization": f"Bearer {groq_key}"}
     files = {"file": ("voice.wav", wav_bytes, "audio/wav")}
-    data = {"model": "whisper-large-v3-turbo", "response_format": "json"}
+    data = {
+        "model": WHISPER_MODEL,
+        "response_format": "json",
+        "prompt": "বাংলা এবং ইংরেজি কথোপকথন। Bengali and English voice assistant.",
+    }
+    if lang_hint:
+        data["language"] = lang_hint
 
-    resp = requests.post(url, headers=headers, files=files, data=data, timeout=20)
+    resp = requests.post(url, headers=headers, files=files, data=data, timeout=22)
     if resp.status_code != 200:
         return resp.status_code, "", resp.text[:300]
 
@@ -264,11 +271,12 @@ def voice_relay():
     tts_enabled = request.headers.get("X-Tts-Enabled", "1").strip() != "0"
     device_id = (request.headers.get("X-Device-Id") or "esp32-default").strip()
     clear_history = request.headers.get("X-Clear-History", "0").strip() == "1"
+    stt_lang = request.headers.get("X-Stt-Lang", "").strip()
 
     # 1. Groq Whisper STT
     t0 = time.monotonic()
     try:
-        stt_code, transcript, stt_err = groq_whisper_transcribe(wav_bytes, groq_key)
+        stt_code, transcript, stt_err = groq_whisper_transcribe(wav_bytes, groq_key, stt_lang)
     except requests.RequestException as exc:
         return jsonify({"error": f"stt_network_error: {exc}"}), 502
     stt_ms = int((time.monotonic() - t0) * 1000)

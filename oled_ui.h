@@ -502,6 +502,7 @@ void drawLiveDashboard() {
   display.setTextColor(SH110X_WHITE);
   display.setTextSize(1);
 
+#if MIC_ALWAYS_LISTEN
   // Row 1 (y=0): Wi-Fi / Setup IP Status
   display.setCursor(0, 0);
   if (apPortalActive && WiFi.status() != WL_CONNECTED) {
@@ -516,7 +517,6 @@ void drawLiveDashboard() {
   display.drawFastHLine(0, 10, 128, SH110X_WHITE);
 
   // Row 2 (y=14): Mic status & volume %
-#if MIC_ALWAYS_LISTEN
   display.setCursor(0, 14);
   if (!micInitOk) {
     display.print("MIC: I2S INIT FAIL");
@@ -535,37 +535,71 @@ void drawLiveDashboard() {
   int peakX = 2 + (micPeakPct * 123) / 100;
   display.drawFastVLine(peakX, 26, 8, SH110X_WHITE);
 #else
-  display.setCursor(0, 14);
-  if (wakeEngineRunning) {
-    if (wakeEnginePaused) {
-      display.print("WAKE: PAUSED");
-    } else if (savedWakeMode == WAKE_MODE_HIESP) {
-      display.print("WAKE: \"Hi ESP\"");
+  // Full-screen clean animated robot face (awake -> sleep after IDLE_SLEEP_TIMEOUT_MS)
+  uint32_t nowMs = millis();
+  bool isSleeping = (nowMs - lastActivityMs >= IDLE_SLEEP_TIMEOUT_MS);
+
+  if (isSleeping) {
+    // Peaceful closed sleeping eyes
+    display.fillRoundRect(22, 26, 30, 4, 2, SH110X_WHITE);
+    display.fillRoundRect(76, 26, 30, 4, 2, SH110X_WHITE);
+    display.fillRect(24, 30, 26, 2, SH110X_WHITE);
+    display.fillRect(78, 30, 26, 2, SH110X_WHITE);
+
+    // Gentle breathing mouth animation
+    bool breatheOpen = ((nowMs / 900UL) % 2UL) == 0;
+    if (breatheOpen) {
+      display.drawCircle(64, 48, 4, SH110X_WHITE);
     } else {
-      display.print("WAKE: Custom Ready");
+      display.fillRoundRect(58, 47, 12, 3, 1, SH110X_WHITE);
+    }
+
+    // Floating Zzz animation
+    int zStep = (int)((nowMs / 450UL) % 4UL);
+    display.setTextSize(1);
+    if (zStep >= 1) {
+      display.setCursor(96, 16 - (zStep * 2));
+      display.print("z");
+    }
+    if (zStep >= 2) {
+      display.setCursor(105, 11 - (zStep * 2));
+      display.print("Z");
+    }
+    if (zStep >= 3) {
+      display.setCursor(115, 6 - (zStep * 2));
+      display.print("Z");
     }
   } else {
-    display.print("MIC: OFF (Standby)");
-  }
-  display.setCursor(0, 27);
-  if (savedApiKey.length() == 0) {
-    if (WiFi.status() == WL_CONNECTED) {
-      display.print("Set API Key at IP!");
+    uint32_t blinkPhase = nowMs % 3800UL;
+    bool eyesClosed = (blinkPhase < 180UL);
+    int glanceCycle = (int)((nowMs / 2800UL) % 4UL);
+    int lookX = (glanceCycle == 1) ? -5 : ((glanceCycle == 3) ? 5 : 0);
+
+    const int eyeW = 30;
+    const int eyeH = 28;
+    const int eyeY = 10;
+    const int leftEyeX = 22 + lookX;
+    const int rightEyeX = 76 + lookX;
+
+    if (eyesClosed) {
+      display.fillRoundRect(leftEyeX, eyeY + 13, eyeW, 4, 2, SH110X_WHITE);
+      display.fillRoundRect(rightEyeX, eyeY + 13, eyeW, 4, 2, SH110X_WHITE);
     } else {
-      display.print("API: Not Set");
+      display.fillRoundRect(leftEyeX, eyeY, eyeW, eyeH, 8, SH110X_WHITE);
+      display.fillRoundRect(rightEyeX, eyeY, eyeW, eyeH, 8, SH110X_WHITE);
+      int pupilXOff = (eyeW - 10) / 2 + (lookX / 2);
+      display.fillRoundRect(leftEyeX + pupilXOff, eyeY + 9, 10, 10, 3, SH110X_BLACK);
+      display.fillRoundRect(rightEyeX + pupilXOff, eyeY + 9, 10, 10, 3, SH110X_BLACK);
+      display.fillRect(leftEyeX + pupilXOff + 2, eyeY + 11, 3, 3, SH110X_WHITE);
+      display.fillRect(rightEyeX + pupilXOff + 2, eyeY + 11, 3, 3, SH110X_WHITE);
     }
-  } else {
-    display.printf("API:OK  TTS:%s", savedTtsEnabled ? "ON" : "OFF");
+
+    // Friendly centered robot smile
+    display.fillRoundRect(52, 48, 24, 3, 1, SH110X_WHITE);
+    display.fillRect(49, 45, 3, 4, SH110X_WHITE);
+    display.fillRect(76, 45, 3, 4, SH110X_WHITE);
   }
 #endif
-
-  // Row 3 (y=39): Speaker status & volume
-  display.setCursor(0, 39);
-  display.printf("SPK:%s  VOL:%d%%", spkInitOk ? "OK" : "ERR", (int)speakerVolumePct);
-
-  // Row 4 (y=53): BOOT button guide
-  display.setCursor(0, 53);
-  display.print("BOOT:Rec | 3s:Cfg");
 
   display.display();
 }

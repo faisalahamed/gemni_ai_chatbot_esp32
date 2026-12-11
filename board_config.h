@@ -90,6 +90,7 @@ enum WakeMode : uint8_t {
 #define DEFAULT_WAKE_PHRASES "Hey Jarvis, Jarvis, Hi ESP, Hi E S P"
 #define WAKE_POST_SPEAK_COOLDOWN_MS 350UL
 #define WAKE_NO_SPEECH_TIMEOUT_MS 3200UL
+#define IDLE_SLEEP_TIMEOUT_MS 45000UL // Show sleep animation after 45s of no activity
 const size_t REC_SAMPLES = (size_t)(SAMPLE_RATE * REC_SECONDS);
 uint32_t activeRecSampleRate = SAMPLE_RATE;
 uint8_t speakerVolumePct = DEFAULT_SPEAKER_VOLUME_PCT;
@@ -163,7 +164,10 @@ const uint32_t LED_BOOT_GRACE_MS =
     10000UL; // Wait 10s after boot before showing continuous not-ready BLUE
 
 uint32_t bootMs = 0;
+uint32_t lastActivityMs = 0;
 uint32_t lastOledRetryMs = 0;
+
+inline void markUserActivity() { lastActivityMs = millis(); }
 bool wasSystemReady = false;
 uint32_t readySinceMs = 0;
 uint8_t curLedR = 255;

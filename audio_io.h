@@ -191,13 +191,14 @@ size_t readMicSamples16(int16_t *outMono, size_t maxSamples) {
   bool useRight = (!leftActive && rightActive);
   micChannelNote = leftActive ? "L" : (rightActive ? "R!" : "--");
 
+  const int shiftBits = (wakeEngineRunning && !wakeEnginePaused) ? 4 : 5;
   int32_t peakAbs = 0;
   for (size_t i = 0; i < frames; i++) {
     int32_t s24 = (useRight ? rawStereo[2 * i + 1] : rawStereo[2 * i]) >> 8;
     dcOffset = (dcOffset * 63 + s24) / 64;
     int32_t centered = s24 - dcOffset;
 
-    int32_t s16 = centered >> 5;
+    int32_t s16 = centered >> shiftBits;
     if (s16 > 32767)
       s16 = 32767;
     if (s16 < -32768)
