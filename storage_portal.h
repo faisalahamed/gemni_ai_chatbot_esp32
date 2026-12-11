@@ -359,17 +359,22 @@ String buildPortalHtml() {
   page += "<label class='row'><input id='openNet' name='openNet' type='checkbox' value='1'> Open Wi-Fi (no password)</label>";
 
   page += "<hr class='div'><h2>Gemini Chatbot API</h2>";
+  page += "<div style='display:flex;justify-content:space-between;align-items:baseline'>";
   page += "<label for='apikey'>Google AI Studio (Gemini) API Key</label>";
+  page += "<a href='https://aistudio.google.com/apikey' target='_blank' rel='noopener' class='link-btn'>Create Key &#x2197;</a></div>";
   page += "<input id='apikey' name='apikey' type='password' maxlength='128' placeholder='";
   page += (savedApiKey.length() > 0) ? "Leave blank to keep saved key" : "Paste Gemini API key (AQ.../AIza...)";
   page += "'>";
   page += "<label class='row'><input type='checkbox' onclick=\"var k=document.getElementById('apikey');k.type=this.checked?'text':'password';\"> Show API key</label>";
 
-  page += "<label for='groqkey'>Groq API Key (Optional - Auto TTS Fallback on 429)</label>";
+  page += "<div style='display:flex;justify-content:space-between;align-items:baseline'>";
+  page += "<label for='groqkey'>Groq API Key (Optional - TTS Fallback)</label>";
+  page += "<a href='https://console.groq.com/keys' target='_blank' rel='noopener' class='link-btn'>Create Key &#x2197;</a></div>";
   page += "<input id='groqkey' name='groqkey' type='password' maxlength='128' placeholder='";
   page += (savedGroqApiKey.length() > 0) ? "Leave blank to keep saved Groq key" : "Paste Groq API key (gsk_...)";
   page += "'>";
   page += "<label class='row'><input type='checkbox' onclick=\"var g=document.getElementById('groqkey');g.type=this.checked?'text':'password';\"> Show Groq key</label>";
+  page += "<p class='sub' style='margin:4px 0 0'>First time using Groq TTS? <a href='https://console.groq.com/playground?model=canopylabs/orpheus-v1-english' target='_blank' rel='noopener' style='color:#38bdf8'>Accept Orpheus terms &#x2197;</a></p>";
 
   page += "<label for='model'>Chat Model</label>";
   page += "<select id='model' name='model'>";

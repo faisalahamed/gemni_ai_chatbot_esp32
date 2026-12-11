@@ -272,7 +272,7 @@ bool geminiHttpsPost(const String &host, const String &path, const String &apiKe
 
   NetworkClientSecure tlsClient;
   tlsClient.useBuiltinCACertBundle();
-  tlsClient.setTimeout(20000);
+  tlsClient.setTimeout(28000);
 
   uint32_t t0 = millis();
   Serial.printf("[API] Connecting TLS to %s:443...\n", host.c_str());
@@ -337,7 +337,7 @@ bool geminiHttpsPost(const String &host, const String &path, const String &apiKe
 
   // Read HTTP status line
   String statusLine;
-  if (!readTlsLine(tlsClient, statusLine, 20000)) {
+  if (!readTlsLine(tlsClient, statusLine, 28000)) {
     tlsClient.stop();
     outErr = "API response timed out";
     return false;
@@ -419,7 +419,7 @@ String buildGeminiPrefix(bool includeHistory) {
 
   String p;
   p.reserve(768);
-  p += "{\"systemInstruction\":{\"parts\":[{\"text\":\"You are a helpful desktop voice assistant. Reply in the same language the user spoke. Answer directly in 1 to 3 short, clear plain-text sentences. Do not use Markdown, asterisks, bullet points, or emojis.\"}]},\"contents\":[";
+  p += "{\"systemInstruction\":{\"parts\":[{\"text\":\"You are a helpful desktop voice assistant. Reply in the same language the user spoke. Answer directly in 1 to 3 short, clear plain-text sentences. Do not use Markdown, asterisks, bullet points, or emojis. If the user asks to change speaker volume (louder, softer, quieter, or a percentage), prefix your reply with [VOL:+15], [VOL:-15], or [VOL:N] (N from 5 to 100) followed by a short confirmation.\"}]},\"contents\":[";
 
   if (includeHistory) {
     for (size_t i = 0; i < chatTurnCount; i++) {
@@ -485,7 +485,8 @@ bool askGeminiText(const String &prompt, String &outReply, String &outError) {
   return parseGeminiHttpResult(httpCode, body, outReply, outError);
 }
 
-bool askGeminiVoice(const uint8_t *wavData, size_t wavLen, String &outReply, String &outError) {
+bool askGeminiVoiceModel(const String &modelName, const uint8_t *wavData, size_t wavLen,
+                         String &outReply, String &outError) {
   if (savedApiKey.length() == 0) {
     outError = "API key not set";
     return false;
@@ -504,7 +505,7 @@ bool askGeminiVoice(const uint8_t *wavData, size_t wavLen, String &outReply, Str
   int httpCode = 0;
   String body, netErr;
   String host = getGeminiHost(savedApiKey);
-  String path = getGeminiGeneratePath(savedApiKey, savedChatModel);
+  String path = getGeminiGeneratePath(savedApiKey, modelName);
 
   if (!geminiHttpsPost(host, path, savedApiKey, prefix, wavData, wavLen, suffix, httpCode, body, netErr)) {
     outError = netErr;
@@ -517,6 +518,10 @@ bool askGeminiVoice(const uint8_t *wavData, size_t wavLen, String &outReply, Str
     return true;
   }
   return false;
+}
+
+bool askGeminiVoice(const uint8_t *wavData, size_t wavLen, String &outReply, String &outError) {
+  return askGeminiVoiceModel(savedChatModel, wavData, wavLen, outReply, outError);
 }
 
 // ==================== GEMINI TTS STREAMING (STAGE 5) =====
@@ -1124,6 +1129,47 @@ void runGeminiPingTest() {
   }
 }
 
+// Extensible parser for device-control tags returned by Gemini (e.g. [VOL:+15], [VOL:50])
+void applyGeminiDeviceCommands(String &reply) {
+  String lower = reply;
+  lower.toLowerCase();
+
+  int idx = 0;
+  while (true) {
+    int start = lower.indexOf("[vol:", idx);
+    if (start < 0) break;
+    int end = lower.indexOf(']', start);
+    if (end < 0) break;
+
+    String val = reply.substring(start + 5, end);
+    val.trim();
+
+    if (val.length() > 0) {
+      int targetVol = (int)speakerVolumePct;
+      if (val[0] == '+' || val[0] == '-') {
+        int delta = val.substring(1).toInt();
+        if (delta == 0) delta = 15;
+        targetVol += (val[0] == '+') ? delta : -delta;
+      } else {
+        targetVol = val.toInt();
+      }
+      if (targetVol < 5) targetVol = 5;
+      if (targetVol > 100) targetVol = 100;
+
+      saveApiConfig(savedApiKey, savedChatModel, savedVoiceName,
+                    savedTtsEnabled, (uint8_t)targetVol);
+      Serial.printf("[CMD] Voice command: Speaker volume -> %u%%\n",
+                    (unsigned)speakerVolumePct);
+    }
+
+    reply.remove(start, (end - start) + 1);
+    lower.remove(start, (end - start) + 1);
+    idx = start;
+  }
+
+  reply.trim();
+}
+
 void runVoiceToGemini(bool useVadAutoStop = false) {
   if (WiFi.status() != WL_CONNECTED) {
     rgbLedWrite(RGB_PIN, BRIGHTNESS, BRIGHTNESS, 0);
@@ -1184,10 +1230,26 @@ void runVoiceToGemini(bool useVadAutoStop = false) {
 
   uint32_t t0 = millis();
   String reply, err;
-  bool ok = askGeminiVoice(wavBuffer, wavBytes, reply, err);
+  bool ok = askGeminiVoiceModel(savedChatModel, wavBuffer, wavBytes, reply, err);
+  if (!ok && WiFi.status() == WL_CONNECTED) {
+    bool retryable = (err.indexOf("timed out") >= 0) ||
+                     (err.indexOf("TLS") >= 0) ||
+                     (err.indexOf("HTTP 429") >= 0) ||
+                     (err.indexOf("HTTP 5") >= 0);
+    if (retryable) {
+      String retryModel = (savedChatModel != "gemini-3.5-flash-lite")
+                            ? String("gemini-3.5-flash-lite")
+                            : savedChatModel;
+      Serial.printf("[API] Primary failed (%s) -> retrying with %s...\n",
+                    err.c_str(), retryModel.c_str());
+      drawStatusMessage("GEMINI AI", "Retrying...", retryModel.c_str());
+      ok = askGeminiVoiceModel(retryModel, wavBuffer, wavBytes, reply, err);
+    }
+  }
   uint32_t dt = millis() - t0;
 
   if (ok) {
+    applyGeminiDeviceCommands(reply);
     Serial.println("=============================================");
     Serial.printf(">>> GEMINI REPLY (%lu ms, turn %u/%u):\n",
                   (unsigned long)dt, (unsigned)(chatTurnCount / 2), (unsigned)(MAX_CHAT_TURNS / 2));
@@ -1232,6 +1294,10 @@ void runVoiceToGemini(bool useVadAutoStop = false) {
     Serial.printf("[API] ERROR (%lu ms): %s\n", (unsigned long)dt, err.c_str());
     if (err.startsWith("HTTP 429")) {
       drawStatusMessage("QUOTA FINISHED", "API LIMIT", "Try again later");
+    } else if (err.indexOf("timed out") >= 0) {
+      drawStatusMessage("API TIMEOUT", "NO REPLY", "Try again");
+    } else if (err.indexOf("TLS") >= 0 || err.indexOf("Wi-Fi") >= 0) {
+      drawStatusMessage("NET ERROR", "CHECK WIFI", "Try again");
     } else {
       String errPreview = err.length() > 21 ? err.substring(0, 21) : err;
       drawStatusMessage("GEMINI ERROR", "FAILED", errPreview.c_str());
