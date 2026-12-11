@@ -1,0 +1,327 @@
+import asyncio
+import base64
+import os
+import re
+import threading
+import time
+from typing import Dict, List, Tuple
+
+import edge_tts
+import requests
+from flask import Flask, Response, jsonify, request
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv()
+except ImportError:
+    pass
+
+app = Flask(__name__)
+
+RELAY_TOKEN = os.getenv("RELAY_TOKEN", "").strip()
+ENV_GEMINI_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+ENV_GROQ_KEY = os.getenv("GROQ_API_KEY", "").strip()
+
+DEFAULT_CHAT_MODEL = os.getenv("DEFAULT_CHAT_MODEL", "gemini-3.1-flash-lite").strip()
+FALLBACK_CHAT_MODEL = os.getenv("FALLBACK_CHAT_MODEL", "gemini-3.5-flash-lite").strip()
+
+EDGE_VOICE_EN = os.getenv("EDGE_VOICE_EN", "en-US-AriaNeural").strip()
+EDGE_VOICE_BN = os.getenv("EDGE_VOICE_BN", "bn-BD-NabanitaNeural").strip()
+
+MAX_WAV_BYTES = int(os.getenv("MAX_WAV_BYTES", "1048576"))
+MAX_CHAT_TURNS = int(os.getenv("MAX_CHAT_TURNS", "6"))
+CHAT_IDLE_RESET_SEC = int(os.getenv("CHAT_IDLE_RESET_SEC", "180"))
+
+SYSTEM_INSTRUCTION = (
+    "You are a helpful desktop voice assistant. "
+    "Reply ONLY in English or Bengali (Bangla script), matching whichever of those two languages the user spoke; "
+    "never reply in Hindi or any other language, and if unsure, reply in English. "
+    "Answer directly in 1 to 3 short, clear plain-text sentences. "
+    "Do not use Markdown, asterisks, bullet points, or emojis. "
+    "If the user asks to change speaker volume (louder, softer, quieter, or a percentage), "
+    "prefix your reply with [VOL:+15], [VOL:-15], or [VOL:N] (N from 5 to 100) followed by a short confirmation."
+)
+
+VOL_TAG_RE = re.compile(r"\[vol:[^\]]+\]", re.IGNORECASE)
+BENGALI_CHAR_RE = re.compile(r"[\u0980-\u09FF]")
+
+# Per-device in-memory conversation store: {device_id: (last_ts, [{"role": ..., "text": ...}])}
+_chat_lock = threading.Lock()
+_chat_sessions: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
+
+
+def _b64_utf8(text: str) -> str:
+    return base64.b64encode(text.encode("utf-8")).decode("ascii")
+
+
+def _check_relay_auth() -> bool:
+    if not RELAY_TOKEN:
+        return True
+    token = request.headers.get("X-Relay-Token", "").strip()
+    return token == RELAY_TOKEN
+
+
+def _has_bengali(text: str) -> bool:
+    return bool(BENGALI_CHAR_RE.search(text or ""))
+
+
+def _pick_edge_voice(text: str, lang_hint: str = "") -> str:
+    hint = (lang_hint or "").strip().lower()
+    if hint == "bn" or _has_bengali(text):
+        return EDGE_VOICE_BN
+    return EDGE_VOICE_EN
+
+
+async def _edge_tts_bytes(text: str, voice: str) -> bytes:
+    communicate = edge_tts.Communicate(text, voice)
+    chunks: List[bytes] = []
+    async for msg in communicate.stream():
+        if msg["type"] == "audio":
+            chunks.append(msg["data"])
+    return b"".join(chunks)
+
+
+def synthesize_edge_tts_mp3(text: str, voice: str) -> bytes:
+    clean = VOL_TAG_RE.sub("", text or "").strip()
+    if not clean:
+        return b""
+
+    # Run asyncio safely even if WSGI host already has a loop on the current thread
+    try:
+        asyncio.get_running_loop()
+        result: List[bytes] = []
+        err_box: List[BaseException] = []
+
+        def _runner() -> None:
+            try:
+                result.append(asyncio.run(_edge_tts_bytes(clean, voice)))
+            except BaseException as exc:  # noqa: BLE001
+                err_box.append(exc)
+
+        t = threading.Thread(target=_runner, daemon=True)
+        t.start()
+        t.join(timeout=20)
+        if err_box:
+            raise err_box[0]
+        return result[0] if result else b""
+    except RuntimeError:
+        return asyncio.run(_edge_tts_bytes(clean, voice))
+
+
+def groq_whisper_transcribe(wav_bytes: bytes, groq_key: str) -> Tuple[int, str, str]:
+    url = "https://api.groq.com/openai/v1/audio/transcriptions"
+    headers = {"Authorization": f"Bearer {groq_key}"}
+    files = {"file": ("voice.wav", wav_bytes, "audio/wav")}
+    data = {"model": "whisper-large-v3-turbo", "response_format": "json"}
+
+    resp = requests.post(url, headers=headers, files=files, data=data, timeout=20)
+    if resp.status_code != 200:
+        return resp.status_code, "", resp.text[:300]
+
+    payload = resp.json()
+    transcript = (payload.get("text") or "").strip()
+    return 200, transcript, ""
+
+
+def _get_device_history(device_id: str, clear_history: bool) -> List[Dict[str, str]]:
+    now = time.time()
+    with _chat_lock:
+        if clear_history or device_id not in _chat_sessions:
+            _chat_sessions[device_id] = (now, [])
+            return []
+        last_ts, turns = _chat_sessions[device_id]
+        if now - last_ts > CHAT_IDLE_RESET_SEC:
+            _chat_sessions[device_id] = (now, [])
+            return []
+        return list(turns)
+
+
+def _append_device_history(device_id: str, user_text: str, model_text: str) -> None:
+    now = time.time()
+    with _chat_lock:
+        _, turns = _chat_sessions.get(device_id, (now, []))
+        turns.append({"role": "user", "text": user_text})
+        turns.append({"role": "model", "text": model_text})
+        if len(turns) > MAX_CHAT_TURNS:
+            turns = turns[-MAX_CHAT_TURNS:]
+        _chat_sessions[device_id] = (now, turns)
+
+
+def _call_gemini_once(model_name: str, gemini_key: str, history: List[Dict[str, str]], user_text: str) -> Tuple[int, str, str]:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+    headers = {
+        "x-goog-api-key": gemini_key,
+        "Content-Type": "application/json",
+    }
+
+    contents = [
+        {"role": t["role"], "parts": [{"text": t["text"]}]}
+        for t in history
+    ]
+    contents.append({"role": "user", "parts": [{"text": user_text}]})
+
+    body = {
+        "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
+        "contents": contents,
+        "generationConfig": {
+            "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+            "maxOutputTokens": 512,
+            "temperature": 0.7,
+        },
+    }
+
+    resp = requests.post(url, headers=headers, json=body, timeout=22)
+    if resp.status_code != 200:
+        return resp.status_code, "", resp.text[:300]
+
+    data = resp.json()
+    candidates = data.get("candidates") or []
+    if not candidates:
+        return 502, "", "No candidates in Gemini response"
+
+    parts = (candidates[0].get("content") or {}).get("parts") or []
+    texts = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
+    reply = "".join(texts).strip()
+    if not reply:
+        return 502, "", "Empty reply text from Gemini"
+    return 200, reply, ""
+
+
+def gemini_text_reply(model_name: str, gemini_key: str, device_id: str, user_text: str, clear_history: bool) -> Tuple[int, str, str, str]:
+    history = _get_device_history(device_id, clear_history)
+    used_model = model_name or DEFAULT_CHAT_MODEL
+
+    code, reply, err = _call_gemini_once(used_model, gemini_key, history, user_text)
+    if code in (429, 500, 502, 503, 504) and used_model != FALLBACK_CHAT_MODEL:
+        used_model = FALLBACK_CHAT_MODEL
+        code, reply, err = _call_gemini_once(used_model, gemini_key, history, user_text)
+
+    if code == 200:
+        _append_device_history(device_id, user_text, reply)
+    return code, reply, err, used_model
+
+
+@app.route("/", methods=["GET"])
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({
+        "ok": True,
+        "service": "esp32-voice-relay",
+        "version": "2.0",
+        "env_gemini_set": bool(ENV_GEMINI_KEY),
+        "env_groq_set": bool(ENV_GROQ_KEY),
+        "auth_required": bool(RELAY_TOKEN),
+    })
+
+
+@app.route("/tts-test", methods=["GET"])
+def tts_test():
+    if not _check_relay_auth():
+        return jsonify({"error": "unauthorized"}), 401
+
+    text = request.args.get("text", "Hello! Your ESP32 cPanel voice relay is working.").strip()
+    lang = request.args.get("lang", "").strip()
+    voice = _pick_edge_voice(text, lang)
+
+    try:
+        mp3_bytes = synthesize_edge_tts_mp3(text, voice)
+    except Exception as exc:  # noqa: BLE001
+        return jsonify({"error": f"edge_tts_failed: {exc}"}), 502
+
+    return Response(
+        mp3_bytes,
+        status=200,
+        mimetype="audio/mpeg",
+        headers={
+            "Content-Length": str(len(mp3_bytes)),
+            "X-Tts-Voice": voice,
+            "X-Reply-B64": _b64_utf8(text),
+        },
+    )
+
+
+@app.route("/voice-relay", methods=["POST"])
+def voice_relay():
+    t_start = time.monotonic()
+
+    if not _check_relay_auth():
+        return jsonify({"error": "unauthorized"}), 401
+
+    wav_bytes = request.get_data() or b""
+    if len(wav_bytes) < 44 or len(wav_bytes) > MAX_WAV_BYTES:
+        return jsonify({"error": "invalid_wav_size", "bytes": len(wav_bytes)}), 400
+    if wav_bytes[:4] != b"RIFF" or wav_bytes[8:12] != b"WAVE":
+        return jsonify({"error": "invalid_wav_header"}), 400
+
+    groq_key = (request.headers.get("X-Groq-Key") or ENV_GROQ_KEY).strip()
+    gemini_key = (request.headers.get("X-Gemini-Key") or ENV_GEMINI_KEY).strip()
+    if not groq_key:
+        return jsonify({"error": "missing_groq_key"}), 400
+    if not gemini_key:
+        return jsonify({"error": "missing_gemini_key"}), 400
+
+    chat_model = (request.headers.get("X-Chat-Model") or DEFAULT_CHAT_MODEL).strip()
+    tts_enabled = request.headers.get("X-Tts-Enabled", "1").strip() != "0"
+    device_id = (request.headers.get("X-Device-Id") or "esp32-default").strip()
+    clear_history = request.headers.get("X-Clear-History", "0").strip() == "1"
+
+    # 1. Groq Whisper STT
+    t0 = time.monotonic()
+    try:
+        stt_code, transcript, stt_err = groq_whisper_transcribe(wav_bytes, groq_key)
+    except requests.RequestException as exc:
+        return jsonify({"error": f"stt_network_error: {exc}"}), 502
+    stt_ms = int((time.monotonic() - t0) * 1000)
+
+    if stt_code != 200:
+        return jsonify({"error": "stt_failed", "status": stt_code, "detail": stt_err}), stt_code if stt_code in (401, 429) else 502
+    if not transcript:
+        return jsonify({"error": "empty_transcript"}), 422
+
+    # 2. Gemini Text Reasoning
+    t1 = time.monotonic()
+    try:
+        gem_code, reply_text, gem_err, used_model = gemini_text_reply(
+            chat_model, gemini_key, device_id, transcript, clear_history
+        )
+    except requests.RequestException as exc:
+        return jsonify({"error": f"gemini_network_error: {exc}"}), 502
+    gem_ms = int((time.monotonic() - t1) * 1000)
+
+    if gem_code != 200:
+        return jsonify({"error": "gemini_failed", "status": gem_code, "detail": gem_err}), gem_code if gem_code in (401, 403, 429) else 502
+
+    # 3. Edge TTS MP3
+    mp3_bytes = b""
+    voice = _pick_edge_voice(reply_text)
+    tts_ms = 0
+    if tts_enabled:
+        t2 = time.monotonic()
+        try:
+            mp3_bytes = synthesize_edge_tts_mp3(reply_text, voice)
+        except Exception as exc:  # noqa: BLE001
+            # Still return the text reply headers even if Edge TTS fails
+            mp3_bytes = b""
+            voice = f"error:{exc}"[:64]
+        tts_ms = int((time.monotonic() - t2) * 1000)
+
+    total_ms = int((time.monotonic() - t_start) * 1000)
+    timing = f"stt={stt_ms}ms,llm={gem_ms}ms,tts={tts_ms}ms,total={total_ms}ms"
+
+    return Response(
+        mp3_bytes,
+        status=200,
+        mimetype="audio/mpeg",
+        headers={
+            "Content-Length": str(len(mp3_bytes)),
+            "X-Transcript-B64": _b64_utf8(transcript),
+            "X-Reply-B64": _b64_utf8(reply_text),
+            "X-Chat-Model-Used": used_model,
+            "X-Tts-Voice": voice,
+            "X-Relay-Timing": timing,
+        },
+    )
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000, debug=True)

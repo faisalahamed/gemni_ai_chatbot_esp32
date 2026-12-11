@@ -194,7 +194,7 @@ String extractGeminiError(const String &body) {
 }
 
 // ==================== TLS STREAMING HTTP CLIENT ==========
-bool writeAllTls(NetworkClientSecure &client, const uint8_t *data, size_t len) {
+bool writeAllTls(Client &client, const uint8_t *data, size_t len) {
   size_t sent = 0;
   uint32_t lastProgressMs = millis();
   while (sent < len) {
@@ -213,7 +213,7 @@ bool writeAllTls(NetworkClientSecure &client, const uint8_t *data, size_t len) {
   return true;
 }
 
-bool readTlsLine(NetworkClientSecure &client, String &line, uint32_t timeoutMs) {
+bool readTlsLine(Client &client, String &line, uint32_t timeoutMs) {
   line = "";
   uint32_t startMs = millis();
   while (millis() - startMs < timeoutMs) {
@@ -233,7 +233,7 @@ bool readTlsLine(NetworkClientSecure &client, String &line, uint32_t timeoutMs) 
   return false;
 }
 
-bool readTlsExact(NetworkClientSecure &client, size_t bytesNeeded, String *appendTo, size_t maxAppend, uint32_t timeoutMs) {
+bool readTlsExact(Client &client, size_t bytesNeeded, String *appendTo, size_t maxAppend, uint32_t timeoutMs) {
   uint8_t buf[512];
   size_t remaining = bytesNeeded;
   uint32_t lastDataMs = millis();

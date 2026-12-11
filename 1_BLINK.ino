@@ -26,10 +26,16 @@
 #include "wake_word.h"
 #include "storage_portal.h"
 #include "gemini_client.h"
+#include "mp3_player.h"
+#include "relay_client.h"
 
 // Common entry point for both BOOT short-press (Stages 0-6) and Wake-Word (Stage 7)
 void onVoiceTrigger(bool useVadAutoStop = false) {
-  runVoiceToGemini(useVadAutoStop);
+  if (savedBackendMode == BACKEND_V2_RELAY) {
+    runVoiceToRelay(useVadAutoStop);
+  } else {
+    runVoiceToGemini(useVadAutoStop);
+  }
 }
 
 void setup() {
@@ -132,10 +138,11 @@ void printHelpMenu() {
   Serial.println("  Wake Word    : Say wake phrase (default: \"Hey Jarvis\" / \"Jarvis\")");
   Serial.println("  BOOT Short   : Ask Gemini (press again to stop early)");
   Serial.println("  BOOT Hold 3s : Open/Exit Wi-Fi & API Config Mode");
-  Serial.println("  't' : Gemini text ping | 'v' : Gemini TTS test");
+  Serial.println("  't' : Gemini text ping | 'v' : Gemini TTS test | 'p' : cPanel MP3 test");
   Serial.println("  'r' : Local mic->spk   | 'c' : Clear chat memory");
   Serial.println("  'k' : Pause/Resume wake| 'm' : Switch Hi ESP <-> Custom | 's' : Status | 'w' : Config | 'b' : Chime | '+'/'-' : Vol");
-  Serial.printf("  Config -> Model:%s | Voice:%s | TTS:%s | Vol:%u%% | Wake:%s (%s)\n",
+  Serial.printf("  Config -> Mode:%s | Model:%s | Voice:%s | TTS:%s | Vol:%u%% | Wake:%s (%s)\n",
+                savedBackendMode == BACKEND_V2_RELAY ? "V2-RELAY" : "V1-DIRECT",
                 savedChatModel.c_str(), savedVoiceName.c_str(),
                 savedTtsEnabled ? "ON" : "OFF", (unsigned)speakerVolumePct,
                 wakeModeShortName(), savedWakePhrases.c_str());
@@ -161,11 +168,12 @@ void printCurrentStatus() {
                 savedApiKey.length() > 0 ? "SET" : "NONE",
                 wakeState);
 #else
-  Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s | API:%s | WAKE:%s\n",
+  Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s | API:%s | MODE:%s | WAKE:%s\n",
                 wifiInfo.c_str(),
                 oledOk ? "OK" : "FAIL",
                 spkInitOk ? "OK" : "FAIL",
                 savedApiKey.length() > 0 ? "SET" : "NONE",
+                savedBackendMode == BACKEND_V2_RELAY ? "V2" : "V1",
                 wakeState);
 #endif
 }
@@ -199,6 +207,12 @@ void loop() {
       restoreRgbState();
       delay(WAKE_POST_SPEAK_COOLDOWN_MS);
       resumeWakeWord();
+    } else if (cmd == 'p' || cmd == 'P') {
+      pauseWakeWord();
+      runRelayTtsTest();
+      restoreRgbState();
+      delay(WAKE_POST_SPEAK_COOLDOWN_MS);
+      resumeWakeWord();
     } else if (cmd == 'k' || cmd == 'K') {
       if (!wakeEngineRunning) {
         if (savedWakeMode == WAKE_MODE_OFF) {
@@ -227,7 +241,8 @@ void loop() {
                     nextMode == WAKE_MODE_HIESP ? "Hi ESP (WakeNet9)" : savedWakePhrases.c_str());
     } else if (cmd == 'c' || cmd == 'C') {
       clearChatHistory();
-      Serial.println("[CHAT] Conversation history cleared.");
+      relayClearHistoryPending = true;
+      Serial.println("[CHAT] Conversation history cleared (V1 + V2 relay).");
     } else if (cmd == 's' || cmd == 'S') {
       printCurrentStatus();
     } else if (cmd == 'h' || cmd == 'H' || cmd == '?') {

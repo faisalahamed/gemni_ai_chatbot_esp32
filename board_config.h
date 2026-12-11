@@ -59,6 +59,14 @@ const uint8_t RGB_PIN = 48;
 #define DEFAULT_GROQ_TTS_MODEL "canopylabs/orpheus-v1-english"
 #define DEFAULT_GROQ_TTS_VOICE "troy"
 
+enum BackendMode : uint8_t {
+  BACKEND_V1_DIRECT = 0,
+  BACKEND_V2_RELAY  = 1
+};
+#define DEFAULT_BACKEND_MODE BACKEND_V2_RELAY
+#define DEFAULT_RELAY_URL    "https://amarbusiness.net/voice-relay/voice-relay"
+#define DEFAULT_RELAY_TOKEN  ""
+
 // ==================== AUDIO & FEATURE FLAGS ==============
 #define SAMPLE_RATE 16000
 #define REC_SECONDS 8.0f
@@ -134,6 +142,9 @@ String savedVoiceName = DEFAULT_VOICE_NAME;
 bool savedTtsEnabled = true;
 uint8_t savedWakeMode = DEFAULT_WAKE_MODE;
 String savedWakePhrases = DEFAULT_WAKE_PHRASES;
+uint8_t savedBackendMode = DEFAULT_BACKEND_MODE;
+String savedRelayUrl = DEFAULT_RELAY_URL;
+String savedRelayToken = DEFAULT_RELAY_TOKEN;
 String lastApiNotice = "";
 uint32_t totalVoiceTurns = 0;
 
