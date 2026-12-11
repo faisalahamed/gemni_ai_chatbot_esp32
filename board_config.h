@@ -61,7 +61,7 @@ const uint8_t RGB_PIN = 48;
 
 // ==================== AUDIO & FEATURE FLAGS ==============
 #define SAMPLE_RATE 16000
-#define REC_SECONDS 5.0f
+#define REC_SECONDS 8.0f
 #define WAV_HEADER_SIZE 44
 #define MIN_REC_MS 400UL
 #define VAD_SPEECH_RMS_THRESHOLD 350
@@ -79,7 +79,7 @@ enum WakeMode : uint8_t {
   WAKE_MODE_CUSTOM = 2  // MultiNet7 custom English phrase(s) ("Hey Jarvis")
 };
 #define DEFAULT_WAKE_MODE WAKE_MODE_CUSTOM
-#define DEFAULT_WAKE_PHRASES "Hey Jarvis, Jarvis"
+#define DEFAULT_WAKE_PHRASES "Hey Jarvis, Jarvis, Hi ESP, Hi E S P"
 #define WAKE_POST_SPEAK_COOLDOWN_MS 350UL
 #define WAKE_NO_SPEECH_TIMEOUT_MS 3200UL
 const size_t REC_SAMPLES = (size_t)(SAMPLE_RATE * REC_SECONDS);

@@ -265,8 +265,9 @@ bool captureVoiceClip(VoiceCaptureResult &res, bool enableVadAutoStop = false) {
     return false;
   }
 
-  Serial.println("\n>>> RECORDING UP TO 5.0s FROM INMP441... SPEAK NOW! (Press "
-                 "BOOT to stop early) <<<");
+  Serial.printf("\n>>> RECORDING UP TO %.1fs FROM INMP441... SPEAK NOW! (Press "
+                "BOOT to stop early) <<<\n",
+                (double)REC_SECONDS);
   oledReplyViewer.dismiss();
   rgbLedWrite(RGB_PIN, BRIGHTNESS, 0, 0);
   playTone(880.0f, 100, 14000);

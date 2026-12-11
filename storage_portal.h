@@ -411,7 +411,7 @@ String buildPortalHtml() {
 
   page += "<div id='wakePhraseBox' style='" + String(savedWakeMode == WAKE_MODE_CUSTOM ? "" : "display:none") + "'>";
   page += "<label for='wakePhrases'>Custom Wake Phrase(s)</label>";
-  page += "<input id='wakePhrases' name='wakePhrases' type='text' maxlength='120' placeholder='Hey Jarvis, Jarvis' value=\"" + htmlEscape(savedWakePhrases) + "\">";
+  page += "<input id='wakePhrases' name='wakePhrases' type='text' maxlength='120' placeholder='Hey Jarvis, Jarvis, Hi ESP, Hi E S P' value=\"" + htmlEscape(savedWakePhrases) + "\">";
   page += "<p class='sub' style='margin:6px 0 0'>Comma-separated (max 4). Use 2-4 syllable English phrases for best accuracy.</p>";
   page += "</div>";
 

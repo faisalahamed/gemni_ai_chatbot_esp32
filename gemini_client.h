@@ -419,7 +419,7 @@ String buildGeminiPrefix(bool includeHistory) {
 
   String p;
   p.reserve(768);
-  p += "{\"systemInstruction\":{\"parts\":[{\"text\":\"You are a helpful desktop voice assistant. Reply in the same language the user spoke. Answer directly in 1 to 3 short, clear plain-text sentences. Do not use Markdown, asterisks, bullet points, or emojis. If the user asks to change speaker volume (louder, softer, quieter, or a percentage), prefix your reply with [VOL:+15], [VOL:-15], or [VOL:N] (N from 5 to 100) followed by a short confirmation.\"}]},\"contents\":[";
+  p += "{\"systemInstruction\":{\"parts\":[{\"text\":\"You are a helpful desktop voice assistant. Reply ONLY in English or Bengali (Bangla script), matching whichever of those two languages the user spoke; never reply in Hindi or any other language, and if unsure, reply in English. Answer directly in 1 to 3 short, clear plain-text sentences. Do not use Markdown, asterisks, bullet points, or emojis. If the user asks to change speaker volume (louder, softer, quieter, or a percentage), prefix your reply with [VOL:+15], [VOL:-15], or [VOL:N] (N from 5 to 100) followed by a short confirmation.\"}]},\"contents\":[";
 
   if (includeHistory) {
     for (size_t i = 0; i < chatTurnCount; i++) {
