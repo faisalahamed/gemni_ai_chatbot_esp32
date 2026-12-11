@@ -25,6 +25,16 @@ ENV_GROQ_KEY = os.getenv("GROQ_API_KEY", "").strip()
 DEFAULT_CHAT_MODEL = os.getenv("DEFAULT_CHAT_MODEL", "gemini-3.1-flash-lite").strip()
 FALLBACK_CHAT_MODEL = os.getenv("FALLBACK_CHAT_MODEL", "gemini-3.5-flash-lite").strip()
 WHISPER_MODEL = os.getenv("WHISPER_MODEL", "whisper-large-v3").strip()
+GROQ_CHAT_MODEL = os.getenv("GROQ_CHAT_MODEL", "llama-3.3-70b-versatile").strip()
+GROQ_FALLBACK_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "GROQ_FALLBACK_MODELS",
+        "llama-3.3-70b-versatile,openai/gpt-oss-20b,qwen/qwen3-32b,llama-3.1-8b-instant",
+    ).split(",")
+    if m.strip()
+]
+GEMINI_429_COOLDOWN_SEC = int(os.getenv("GEMINI_429_COOLDOWN_SEC", "600"))
 
 EDGE_VOICE_EN = os.getenv("EDGE_VOICE_EN", "en-US-AriaNeural").strip()
 EDGE_VOICE_BN = os.getenv("EDGE_VOICE_BN", "bn-BD-NabanitaNeural").strip()
@@ -49,6 +59,62 @@ BENGALI_CHAR_RE = re.compile(r"[\u0980-\u09FF]")
 # Per-device in-memory conversation store: {device_id: (last_ts, [{"role": ..., "text": ...}])}
 _chat_lock = threading.Lock()
 _chat_sessions: Dict[str, Tuple[float, List[Dict[str, str]]]] = {}
+_gemini_429_until: Dict[str, float] = {}
+
+
+def _is_gemini_cooling_down(model_name: str) -> bool:
+    with _chat_lock:
+        return time.time() < _gemini_429_until.get(model_name, 0.0)
+
+
+def _mark_gemini_429(model_name: str) -> None:
+    with _chat_lock:
+        _gemini_429_until[model_name] = time.time() + GEMINI_429_COOLDOWN_SEC
+
+
+def groq_llama_reply(groq_key: str, device_id: str, user_text: str, clear_history: bool) -> Tuple[int, str, str, str]:
+    history = _get_device_history(device_id, clear_history)
+    messages = [{"role": "system", "content": SYSTEM_INSTRUCTION}]
+    for t in history:
+        role = "assistant" if t["role"] == "model" else "user"
+        messages.append({"role": role, "content": t["text"]})
+    messages.append({"role": "user", "content": user_text})
+
+    url = "https://api.groq.com/openai/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {groq_key}",
+        "Content-Type": "application/json",
+    }
+
+    candidates = []
+    for m in [GROQ_CHAT_MODEL] + GROQ_FALLBACK_MODELS:
+        if m and m not in candidates:
+            candidates.append(m)
+
+    last_code, last_err, used = 502, "No Groq chat model succeeded", GROQ_CHAT_MODEL
+    for m in candidates:
+        used = m
+        body = {
+            "model": m,
+            "messages": messages,
+            "max_tokens": 256,
+            "temperature": 0.7,
+        }
+        resp = requests.post(url, headers=headers, json=body, timeout=20)
+        if resp.status_code == 200:
+            data = resp.json()
+            choices = data.get("choices") or []
+            if choices:
+                reply = ((choices[0].get("message") or {}).get("content") or "").strip()
+                if reply:
+                    _append_device_history(device_id, user_text, reply)
+                    return 200, reply, "", used
+            last_code, last_err = 502, "Empty reply text from Groq"
+        else:
+            last_code, last_err = resp.status_code, resp.text[:300]
+            if resp.status_code not in (400, 404, 429, 500, 502, 503):
+                break
+    return last_code, "", last_err, used
 
 
 def _b64_utf8(text: str) -> str:
@@ -154,7 +220,7 @@ def _append_device_history(device_id: str, user_text: str, model_text: str) -> N
         _chat_sessions[device_id] = (now, turns)
 
 
-def _call_gemini_once(model_name: str, gemini_key: str, history: List[Dict[str, str]], user_text: str) -> Tuple[int, str, str]:
+def _call_gemini_parts(model_name: str, gemini_key: str, history: List[Dict[str, str]], user_parts: List[Dict]) -> Tuple[int, str, str]:
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
     headers = {
         "x-goog-api-key": gemini_key,
@@ -165,19 +231,25 @@ def _call_gemini_once(model_name: str, gemini_key: str, history: List[Dict[str, 
         {"role": t["role"], "parts": [{"text": t["text"]}]}
         for t in history
     ]
-    contents.append({"role": "user", "parts": [{"text": user_text}]})
+    contents.append({"role": "user", "parts": user_parts})
+
+    thinking_cfg = (
+        {"thinkingBudget": 0}
+        if model_name.startswith("gemini-2.5")
+        else {"thinkingLevel": "MINIMAL"}
+    )
 
     body = {
         "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
         "contents": contents,
         "generationConfig": {
-            "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+            "thinkingConfig": thinking_cfg,
             "maxOutputTokens": 512,
             "temperature": 0.7,
         },
     }
 
-    resp = requests.post(url, headers=headers, json=body, timeout=22)
+    resp = requests.post(url, headers=headers, json=body, timeout=24)
     if resp.status_code != 200:
         return resp.status_code, "", resp.text[:300]
 
@@ -194,14 +266,44 @@ def _call_gemini_once(model_name: str, gemini_key: str, history: List[Dict[str, 
     return 200, reply, ""
 
 
+def gemini_audio_reply(model_name: str, gemini_key: str, device_id: str, wav_bytes: bytes, clear_history: bool) -> Tuple[int, str, str, str]:
+    history = _get_device_history(device_id, clear_history)
+    primary = model_name or DEFAULT_CHAT_MODEL
+    candidates = [primary]
+    if FALLBACK_CHAT_MODEL and FALLBACK_CHAT_MODEL != primary:
+        candidates.append(FALLBACK_CHAT_MODEL)
+
+    wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
+    user_parts = [
+        {"inlineData": {"mimeType": "audio/wav", "data": wav_b64}},
+        {"text": "Listen to the user's audio and reply concisely."},
+    ]
+
+    last_code, last_err, used_model = 429, "All Gemini models in 429 cooldown", primary
+    for m in candidates:
+        if _is_gemini_cooling_down(m):
+            continue
+        used_model = m
+        code, reply, err = _call_gemini_parts(m, gemini_key, history, user_parts)
+        if code == 200:
+            _append_device_history(device_id, "[Voice question]", reply)
+            return 200, reply, "", used_model
+        last_code, last_err = code, err
+        if code == 429:
+            _mark_gemini_429(m)
+        elif code not in (500, 502, 503, 504):
+            break
+    return last_code, "", last_err, used_model
+
+
 def gemini_text_reply(model_name: str, gemini_key: str, device_id: str, user_text: str, clear_history: bool) -> Tuple[int, str, str, str]:
     history = _get_device_history(device_id, clear_history)
     used_model = model_name or DEFAULT_CHAT_MODEL
 
-    code, reply, err = _call_gemini_once(used_model, gemini_key, history, user_text)
+    code, reply, err = _call_gemini_parts(used_model, gemini_key, history, [{"text": user_text}])
     if code in (429, 500, 502, 503, 504) and used_model != FALLBACK_CHAT_MODEL:
         used_model = FALLBACK_CHAT_MODEL
-        code, reply, err = _call_gemini_once(used_model, gemini_key, history, user_text)
+        code, reply, err = _call_gemini_parts(used_model, gemini_key, history, [{"text": user_text}])
 
     if code == 200:
         _append_device_history(device_id, user_text, reply)
@@ -262,10 +364,8 @@ def voice_relay():
 
     groq_key = (request.headers.get("X-Groq-Key") or ENV_GROQ_KEY).strip()
     gemini_key = (request.headers.get("X-Gemini-Key") or ENV_GEMINI_KEY).strip()
-    if not groq_key:
-        return jsonify({"error": "missing_groq_key"}), 400
-    if not gemini_key:
-        return jsonify({"error": "missing_gemini_key"}), 400
+    if not gemini_key and not groq_key:
+        return jsonify({"error": "missing_api_keys"}), 400
 
     chat_model = (request.headers.get("X-Chat-Model") or DEFAULT_CHAT_MODEL).strip()
     tts_enabled = request.headers.get("X-Tts-Enabled", "1").strip() != "0"
@@ -273,31 +373,52 @@ def voice_relay():
     clear_history = request.headers.get("X-Clear-History", "0").strip() == "1"
     stt_lang = request.headers.get("X-Stt-Lang", "").strip()
 
-    # 1. Groq Whisper STT
-    t0 = time.monotonic()
-    try:
-        stt_code, transcript, stt_err = groq_whisper_transcribe(wav_bytes, groq_key, stt_lang)
-    except requests.RequestException as exc:
-        return jsonify({"error": f"stt_network_error: {exc}"}), 502
-    stt_ms = int((time.monotonic() - t0) * 1000)
+    transcript = ""
+    reply_text = ""
+    used_model = ""
+    stt_ms = 0
+    gem_ms = 0
+    gem_code = 0
+    gem_err = ""
 
-    if stt_code != 200:
-        return jsonify({"error": "stt_failed", "status": stt_code, "detail": stt_err}), stt_code if stt_code in (401, 429) else 502
-    if not transcript:
-        return jsonify({"error": "empty_transcript"}), 422
+    # Stage V2-6a: Gemini Direct Audio first (best Bangla + English accuracy)
+    if gemini_key:
+        t1 = time.monotonic()
+        try:
+            gem_code, reply_text, gem_err, used_model = gemini_audio_reply(
+                chat_model, gemini_key, device_id, wav_bytes, clear_history
+            )
+        except requests.RequestException as exc:
+            gem_code, gem_err = 502, f"gemini_network_error: {exc}"
+        gem_ms = int((time.monotonic() - t1) * 1000)
 
-    # 2. Gemini Text Reasoning
-    t1 = time.monotonic()
-    try:
-        gem_code, reply_text, gem_err, used_model = gemini_text_reply(
-            chat_model, gemini_key, device_id, transcript, clear_history
-        )
-    except requests.RequestException as exc:
-        return jsonify({"error": f"gemini_network_error: {exc}"}), 502
-    gem_ms = int((time.monotonic() - t1) * 1000)
-
+    # Stage V2-6b: Automatic Groq Whisper + Llama fallback when Gemini hits 429/unavailable
     if gem_code != 200:
-        return jsonify({"error": "gemini_failed", "status": gem_code, "detail": gem_err}), gem_code if gem_code in (401, 403, 429) else 502
+        can_fallback = bool(groq_key) and (not gemini_key or gem_code in (429, 500, 502, 503, 504))
+        if not can_fallback:
+            return jsonify({"error": "gemini_failed", "status": gem_code, "detail": gem_err}), gem_code if gem_code in (401, 403, 429) else 502
+
+        t0 = time.monotonic()
+        try:
+            stt_code, transcript, stt_err = groq_whisper_transcribe(wav_bytes, groq_key, stt_lang)
+        except requests.RequestException as exc:
+            return jsonify({"error": f"stt_network_error: {exc}"}), 502
+        stt_ms = int((time.monotonic() - t0) * 1000)
+
+        if stt_code != 200:
+            return jsonify({"error": "stt_failed", "status": stt_code, "detail": stt_err}), stt_code if stt_code in (401, 429) else 502
+        if not transcript:
+            return jsonify({"error": "empty_transcript"}), 422
+
+        t2 = time.monotonic()
+        try:
+            g_code, reply_text, g_err, groq_used = groq_llama_reply(groq_key, device_id, transcript, clear_history)
+        except requests.RequestException as exc:
+            return jsonify({"error": f"groq_llm_network_error: {exc}"}), 502
+        gem_ms = int((time.monotonic() - t2) * 1000)
+        if g_code != 200:
+            return jsonify({"error": "groq_llm_failed", "status": g_code, "detail": g_err}), g_code if g_code in (401, 429) else 502
+        used_model = f"groq:{groq_used}"
 
     # 3. Edge TTS MP3
     mp3_bytes = b""

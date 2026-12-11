@@ -25,17 +25,12 @@
 #include "audio_io.h"
 #include "wake_word.h"
 #include "storage_portal.h"
-#include "gemini_client.h"
 #include "mp3_player.h"
 #include "relay_client.h"
 
-// Common entry point for both BOOT short-press (Stages 0-6) and Wake-Word (Stage 7)
+// Common entry point for both BOOT short-press and Wake-Word
 void onVoiceTrigger(bool useVadAutoStop = false) {
-  if (savedBackendMode == BACKEND_V2_RELAY) {
-    runVoiceToRelay(useVadAutoStop);
-  } else {
-    runVoiceToGemini(useVadAutoStop);
-  }
+  runVoiceToRelay(useVadAutoStop);
 }
 
 void setup() {
@@ -105,10 +100,9 @@ void setup() {
   loadApiConfig();
 
   if (savedApiKey.length() > 0) {
-    Serial.printf("[API]  Gemini Key: SET (%s) | Model:%s | Voice:%s | TTS:%s | Vol:%u%%\n",
+    Serial.printf("[API]  Gemini Key: SET (%s) | Model:%s | TTS:%s | Vol:%u%%\n",
                   maskApiKey(savedApiKey).c_str(),
                   savedChatModel.c_str(),
-                  savedVoiceName.c_str(),
                   savedTtsEnabled ? "ON" : "OFF",
                   (unsigned)speakerVolumePct);
   } else {
@@ -139,12 +133,10 @@ void printHelpMenu() {
   Serial.println("  Wake Word    : Say wake phrase (default: \"Hey Jarvis\" / \"Jarvis\")");
   Serial.println("  BOOT Short   : Ask Gemini (press again to stop early)");
   Serial.println("  BOOT Hold 3s : Open/Exit Wi-Fi & API Config Mode");
-  Serial.println("  't' : Gemini text ping | 'v' : Gemini TTS test | 'p' : cPanel MP3 test");
-  Serial.println("  'r' : Local mic->spk   | 'c' : Clear chat memory");
+  Serial.println("  'p' : cPanel MP3 test  | 'r' : Local mic->spk   | 'c' : Clear chat memory");
   Serial.println("  'k' : Pause/Resume wake| 'm' : Switch Hi ESP <-> Custom | 's' : Status | 'w' : Config | 'b' : Chime | '+'/'-' : Vol");
-  Serial.printf("  Config -> Mode:%s | Model:%s | Voice:%s | TTS:%s | Vol:%u%% | Wake:%s (%s)\n",
-                savedBackendMode == BACKEND_V2_RELAY ? "V2-RELAY" : "V1-DIRECT",
-                savedChatModel.c_str(), savedVoiceName.c_str(),
+  Serial.printf("  Config -> Model:%s | TTS:%s | Vol:%u%% | Wake:%s (%s)\n",
+                savedChatModel.c_str(),
                 savedTtsEnabled ? "ON" : "OFF", (unsigned)speakerVolumePct,
                 wakeModeShortName(), savedWakePhrases.c_str());
   Serial.printf("  Memory -> FreeHeap:%u B (Min:%u B) | FreePSRAM:%u B | Turns:%lu\n",
@@ -169,12 +161,11 @@ void printCurrentStatus() {
                 savedApiKey.length() > 0 ? "SET" : "NONE",
                 wakeState);
 #else
-  Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s | API:%s | MODE:%s | WAKE:%s\n",
+  Serial.printf("Status | WiFi:%s | OLED:%s | MIC:IDLE | SPK:%s | API:%s | WAKE:%s\n",
                 wifiInfo.c_str(),
                 oledOk ? "OK" : "FAIL",
                 spkInitOk ? "OK" : "FAIL",
                 savedApiKey.length() > 0 ? "SET" : "NONE",
-                savedBackendMode == BACKEND_V2_RELAY ? "V2" : "V1",
                 wakeState);
 #endif
 }
@@ -195,17 +186,6 @@ void loop() {
     } else if (cmd == 'r' || cmd == 'R') {
       pauseWakeWord();
       runRecordAndPlaybackTest();
-      restoreRgbState();
-      delay(WAKE_POST_SPEAK_COOLDOWN_MS);
-      resumeWakeWord();
-    } else if (cmd == 't' || cmd == 'T') {
-      pauseWakeWord();
-      runGeminiPingTest();
-      restoreRgbState();
-      resumeWakeWord();
-    } else if (cmd == 'v' || cmd == 'V') {
-      pauseWakeWord();
-      runGeminiTtsTest();
       restoreRgbState();
       delay(WAKE_POST_SPEAK_COOLDOWN_MS);
       resumeWakeWord();
@@ -230,7 +210,7 @@ void loop() {
       }
     } else if (cmd == 'm' || cmd == 'M') {
       uint8_t nextMode = (savedWakeMode == WAKE_MODE_HIESP) ? WAKE_MODE_CUSTOM : WAKE_MODE_HIESP;
-      saveApiConfig(savedApiKey, savedChatModel, savedVoiceName, savedTtsEnabled,
+      saveApiConfig(savedApiKey, savedChatModel, savedTtsEnabled,
                     speakerVolumePct, nextMode, savedWakePhrases);
       if (wakeEngineRunning) {
         pauseWakeWord();
@@ -242,9 +222,8 @@ void loop() {
       Serial.printf("[WAKE] Switched mode to: %s\n",
                     nextMode == WAKE_MODE_HIESP ? "Hi ESP (WakeNet9)" : savedWakePhrases.c_str());
     } else if (cmd == 'c' || cmd == 'C') {
-      clearChatHistory();
       relayClearHistoryPending = true;
-      Serial.println("[CHAT] Conversation history cleared (V1 + V2 relay).");
+      Serial.println("[CHAT] Conversation history will reset on next turn.");
     } else if (cmd == 's' || cmd == 'S') {
       printCurrentStatus();
     } else if (cmd == 'h' || cmd == 'H' || cmd == '?') {
@@ -252,13 +231,13 @@ void loop() {
     } else if (cmd == '+' || cmd == '=') {
       int v = (int)speakerVolumePct + 10;
       if (v > 100) v = 100;
-      saveApiConfig(savedApiKey, savedChatModel, savedVoiceName, savedTtsEnabled, (uint8_t)v);
+      saveApiConfig(savedApiKey, savedChatModel, savedTtsEnabled, (uint8_t)v);
       Serial.printf("[SPK] Volume: %u%%\n", (unsigned)speakerVolumePct);
       playTone(659.25f, 80, 12000);
     } else if (cmd == '-' || cmd == '_') {
       int v = (int)speakerVolumePct - 10;
       if (v < 10) v = 10;
-      saveApiConfig(savedApiKey, savedChatModel, savedVoiceName, savedTtsEnabled, (uint8_t)v);
+      saveApiConfig(savedApiKey, savedChatModel, savedTtsEnabled, (uint8_t)v);
       Serial.printf("[SPK] Volume: %u%%\n", (unsigned)speakerVolumePct);
       playTone(523.25f, 80, 12000);
     } else if (cmd == 'w' || cmd == 'W') {

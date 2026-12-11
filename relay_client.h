@@ -3,11 +3,120 @@
 #include "board_config.h"
 #include "audio_io.h"
 #include "oled_ui.h"
-#include "gemini_client.h"
+#include "storage_portal.h"
 #include "mp3_player.h"
 #include <NetworkClientSecure.h>
 
 static bool relayClearHistoryPending = false;
+
+inline bool writeAllTls(Client &client, const uint8_t *data, size_t len) {
+  size_t sent = 0;
+  uint32_t lastProgressMs = millis();
+  while (sent < len) {
+    size_t chunk = len - sent;
+    if (chunk > 4096) chunk = 4096;
+    size_t w = client.write(data + sent, chunk);
+    if (w > 0) {
+      sent += w;
+      lastProgressMs = millis();
+    } else {
+      if (!client.connected()) return false;
+      if (millis() - lastProgressMs > 10000UL) return false;
+      delay(2);
+    }
+  }
+  return true;
+}
+
+inline bool readTlsLine(Client &client, String &line, uint32_t timeoutMs) {
+  line = "";
+  uint32_t startMs = millis();
+  while (millis() - startMs < timeoutMs) {
+    if (client.available()) {
+      int ch = client.read();
+      if (ch < 0) continue;
+      if (ch == '\n') {
+        if (line.endsWith("\r")) line.remove(line.length() - 1);
+        return true;
+      }
+      if (line.length() < 512) line += (char)ch;
+    } else {
+      if (!client.connected()) return line.length() > 0;
+      delay(2);
+    }
+  }
+  return false;
+}
+
+inline bool readTlsExact(Client &client, size_t bytesNeeded, String *appendTo, size_t maxAppend, uint32_t timeoutMs) {
+  uint8_t buf[512];
+  size_t remaining = bytesNeeded;
+  uint32_t lastDataMs = millis();
+
+  while (remaining > 0) {
+    int avail = client.available();
+    if (avail > 0) {
+      size_t toRead = remaining;
+      if (toRead > sizeof(buf)) toRead = sizeof(buf);
+      if (toRead > (size_t)avail) toRead = (size_t)avail;
+      int n = client.read(buf, toRead);
+      if (n > 0) {
+        if (appendTo && appendTo->length() < maxAppend) {
+          size_t room = maxAppend - appendTo->length();
+          size_t take = ((size_t)n < room) ? (size_t)n : room;
+          for (size_t i = 0; i < take; i++) *appendTo += (char)buf[i];
+        }
+        remaining -= (size_t)n;
+        lastDataMs = millis();
+      }
+    } else {
+      if (!client.connected()) return false;
+      if (millis() - lastDataMs > timeoutMs) return false;
+      delay(2);
+    }
+  }
+  return true;
+}
+
+// Extensible parser for device-control tags returned by AI (e.g. [VOL:+15], [VOL:50])
+inline void applyGeminiDeviceCommands(String &reply) {
+  String lower = reply;
+  lower.toLowerCase();
+
+  int idx = 0;
+  while (true) {
+    int start = lower.indexOf("[vol:", idx);
+    if (start < 0) break;
+    int end = lower.indexOf(']', start);
+    if (end < 0) break;
+
+    String val = reply.substring(start + 5, end);
+    val.trim();
+
+    if (val.length() > 0) {
+      int targetVol = (int)speakerVolumePct;
+      if (val[0] == '+' || val[0] == '-') {
+        int delta = val.substring(1).toInt();
+        if (delta == 0) delta = 15;
+        targetVol += (val[0] == '+') ? delta : -delta;
+      } else {
+        targetVol = val.toInt();
+      }
+      if (targetVol < 5) targetVol = 5;
+      if (targetVol > 100) targetVol = 100;
+
+      saveApiConfig(savedApiKey, savedChatModel, savedTtsEnabled, (uint8_t)targetVol);
+      Serial.printf("[CMD] Voice command: Speaker volume -> %u%%\n",
+                    (unsigned)speakerVolumePct);
+    }
+
+    reply.remove(start, (end - start) + 1);
+    lower.remove(start, (end - start) + 1);
+    idx = start;
+  }
+
+  reply.trim();
+}
 
 inline bool parseRelayEndpoint(const String &url, bool &isHttps, String &host, uint16_t &port, String &path) {
   String u = url;
@@ -341,36 +450,6 @@ inline void runVoiceToRelay(bool useVadAutoStop = false) {
     Serial.printf("[Relay] Transient error (%s) -> retrying once...\n", err.c_str());
     drawStatusMessage("RELAY RETRY", "Retrying...", sendingLine);
     ok = sendVoiceRelayRequest(wavBuffer, wavBytes, transcript, reply, voice, timing, httpCode, err);
-  }
-
-  // Optional auto-fallback to V1 Direct if cPanel relay is unreachable and Gemini key is set
-  if (!ok && WiFi.status() == WL_CONNECTED && (httpCode == 0 || httpCode >= 500) && savedApiKey.length() > 0) {
-    Serial.printf("[Relay] Unreachable (%s) -> falling back to V1 Direct...\n", err.c_str());
-    drawStatusMessage("V1 FALLBACK", "Gemini AI...", "Relay offline");
-    String v1Reply, v1Err;
-    if (askGeminiVoiceModel(savedChatModel, wavBuffer, wavBytes, v1Reply, v1Err)) {
-      applyGeminiDeviceCommands(v1Reply);
-      Serial.println("=============================================");
-      Serial.printf(">>> V1 FALLBACK REPLY:\n%s\n", v1Reply.c_str());
-      Serial.println("=============================================");
-      bool willSpeak = (savedTtsEnabled && spkInitOk);
-      oledReplyViewer.start(v1Reply, willSpeak);
-      if (willSpeak) {
-        String ttsErr;
-        if (!speakGeminiReply(v1Reply, ttsErr)) {
-          Serial.printf("[TTS] Fallback OLED-only: %s\n", ttsErr.c_str());
-          rgbLedWrite(RGB_PIN, 0, BRIGHTNESS, 0);
-          playTone(659.25f, 80, 12000);
-        }
-        oledReplyViewer.setSpeaking(false);
-      } else {
-        rgbLedWrite(RGB_PIN, 0, BRIGHTNESS, 0);
-        playTone(659.25f, 80, 12000);
-      }
-      ok = true;
-    } else {
-      err = v1Err;
-    }
   }
 
   uint32_t dt = millis() - t0;

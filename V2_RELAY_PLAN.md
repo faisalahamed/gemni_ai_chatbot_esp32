@@ -196,6 +196,28 @@ V1 baseline plan: [VOICE_API_PLAN.md](VOICE_API_PLAN.md) · Hardware reference: 
 
 ---
 
+## Stage V2-6 — Hybrid Bangla-First Pipeline on cPanel (Gemini Audio First → Groq Auto-Fallback)
+
+**Goal:** Fix Bangla voice accuracy and reduce latency by sending WAV audio directly to Gemini first (`~500` RPD), then automatically falling back to Groq (`Whisper + Llama`) if Gemini returns `429` — all inside `cpanel_relay/app.py` (**zero ESP32 reflash needed**).
+
+### Stage V2-6a — Gemini Direct Audio + Edge TTS (Primary Path)
+- [x] Add `gemini_audio_reply(...)` in `cpanel_relay/app.py` to send Base64 `audio/wav` (`inlineData`) + per-device chat history directly to `gemini-3.1-flash-lite` (retrying `gemini-3.5-flash-lite` on `429`/`5xx`).
+- [x] Keep `X-Reply-B64`, `[VOL:...]` tag support, and Edge TTS (`bn-BD-NabanitaNeural` / `en-US-AriaNeural`).
+- [ ] **Test V2-6a:** Upload `app.py` to cPanel, Restart, ask a **Bangla** and **English** question via `"Jarvis"` → verify faster response, accurate Bangla reply, and `X-Chat-Model-Used: gemini-...` in Serial Monitor.
+
+### Stage V2-6b — Automatic Groq Fallback (`429` / Gemini Exhausted)
+- [x] Add `groq_llama_reply(...)` (`llama-3.1-8b-instant` via `https://api.groq.com/openai/v1/chat/completions`) using the same `SYSTEM_INSTRUCTION` and per-device chat history.
+- [x] In `POST /voice-relay`, when Gemini returns `429` (or fails and `GROQ_API_KEY` is present), automatically run:
+  `Groq Whisper (whisper-large-v3) → Groq Llama (llama-3.1-8b-instant) → Edge TTS MP3`.
+- [x] Cache Gemini `429` cooldown on cPanel (e.g. `10 min` or configurable) so subsequent turns skip straight to Groq without wasting time retrying exhausted Gemini.
+- [ ] **Test V2-6b:** Simulate Gemini `429` (or test with a `429`-exhausted model) → verify Serial logs `[RELAY]` switching seamlessly to `groq:llama-3.1-8b-instant` and speaker still replies via Edge TTS.
+
+### Stage V2-6c — Speaker Volume Leveling (Optional, if Audio Still Fluctuates)
+- [ ] Check hardware wiring first: MAX98357A `VIN -> 5V` and `Vol <= 50%`.
+- [ ] If Edge TTS soft/loud syllables still vary, add a lightweight software RMS/peak leveler in `mp3_player.h` so quiet and loud words play at an even volume.
+
+---
+
 ## Build Verification Command (`arduino-cli`)
 
 ```powershell

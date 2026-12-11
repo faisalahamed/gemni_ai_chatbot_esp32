@@ -78,13 +78,9 @@ String maskApiKey(const String &key) {
 }
 
 bool isValidChatModel(const String &m) {
-  return (m == "gemini-3.5-flash-lite" ||
-          m == "gemini-3.1-flash-lite" ||
+  return (m == "gemini-3.1-flash-lite" ||
+          m == "gemini-3.5-flash-lite" ||
           m == "gemini-3.5-flash");
-}
-
-bool isValidVoiceName(const String &v) {
-  return (v == "Kore" || v == "Puck" || v == "Charon" || v == "Zephyr" || v == "Aoede");
 }
 
 void loadApiConfig() {
@@ -92,51 +88,28 @@ void loadApiConfig() {
   savedApiKey      = prefs.getString("gemini_key", "");
   savedGroqApiKey  = prefs.getString("groq_key", "");
   savedChatModel   = prefs.getString("chat_model", DEFAULT_CHAT_MODEL);
-  savedVoiceName   = prefs.getString("voice_name", DEFAULT_VOICE_NAME);
   savedTtsEnabled  = prefs.getBool("tts_enabled", true);
   uint8_t vol      = prefs.getUChar("spk_vol", DEFAULT_SPEAKER_VOLUME_PCT);
   uint8_t wMode    = prefs.getUChar("wake_mode", DEFAULT_WAKE_MODE);
   savedWakePhrases = prefs.getString("wake_phrases", DEFAULT_WAKE_PHRASES);
-  uint8_t bMode    = prefs.getUChar("backend_mode", DEFAULT_BACKEND_MODE);
-  savedRelayUrl    = prefs.getString("relay_url", DEFAULT_RELAY_URL);
-  savedRelayToken  = prefs.getString("relay_token", DEFAULT_RELAY_TOKEN);
   prefs.end();
+
+  // Fixed cPanel relay endpoint & token (configured in board_config.h)
+  savedRelayUrl    = DEFAULT_RELAY_URL;
+  savedRelayToken  = DEFAULT_RELAY_TOKEN;
 
   savedApiKey.trim();
   savedGroqApiKey.trim();
   savedWakePhrases.trim();
-  savedRelayUrl.trim();
-  savedRelayToken.trim();
   if (!isValidChatModel(savedChatModel)) savedChatModel = DEFAULT_CHAT_MODEL;
-  if (!isValidVoiceName(savedVoiceName)) savedVoiceName = DEFAULT_VOICE_NAME;
   if (vol < 5 || vol > 100) vol = DEFAULT_SPEAKER_VOLUME_PCT;
   if (wMode > WAKE_MODE_CUSTOM) wMode = DEFAULT_WAKE_MODE;
   if (savedWakePhrases.length() == 0) savedWakePhrases = DEFAULT_WAKE_PHRASES;
-  if (bMode > BACKEND_V2_RELAY) bMode = DEFAULT_BACKEND_MODE;
   speakerVolumePct = vol;
   savedWakeMode    = wMode;
-  savedBackendMode = bMode;
 }
 
-void saveRelayConfig(uint8_t backendMode, const String &relayUrl, const String &relayToken) {
-  if (backendMode > BACKEND_V2_RELAY) backendMode = DEFAULT_BACKEND_MODE;
-  String cleanUrl = relayUrl;
-  cleanUrl.trim();
-  String cleanTok = relayToken;
-  cleanTok.trim();
-
-  prefs.begin("api_cfg", false);
-  prefs.putUChar("backend_mode", backendMode);
-  prefs.putString("relay_url", cleanUrl);
-  prefs.putString("relay_token", cleanTok);
-  prefs.end();
-
-  savedBackendMode = backendMode;
-  savedRelayUrl    = cleanUrl;
-  savedRelayToken  = cleanTok;
-}
-
-void saveApiConfig(const String &key, const String &model, const String &voice, bool ttsEnabled,
+void saveApiConfig(const String &key, const String &model, bool ttsEnabled,
                    uint8_t volPct = speakerVolumePct, uint8_t wakeMode = savedWakeMode,
                    const String &wakePhrases = savedWakePhrases,
                    const String &groqKey = savedGroqApiKey) {
@@ -152,7 +125,6 @@ void saveApiConfig(const String &key, const String &model, const String &voice, 
   prefs.putString("gemini_key", key);
   prefs.putString("groq_key", cleanGroq);
   prefs.putString("chat_model", model);
-  prefs.putString("voice_name", voice);
   prefs.putBool("tts_enabled", ttsEnabled);
   prefs.putUChar("spk_vol", volPct);
   prefs.putUChar("wake_mode", wakeMode);
@@ -162,7 +134,6 @@ void saveApiConfig(const String &key, const String &model, const String &voice, 
   savedApiKey      = key;
   savedGroqApiKey  = cleanGroq;
   savedChatModel   = model;
-  savedVoiceName   = voice;
   savedTtsEnabled  = ttsEnabled;
   speakerVolumePct = volPct;
   savedWakeMode    = wakeMode;
@@ -199,15 +170,10 @@ String buildStatusJson() {
   out += "\"groqConfigured\":" + String(savedGroqApiKey.length() > 0 ? "true" : "false") + ",";
   out += "\"groqMasked\":\"" + jsonEscape(maskApiKey(savedGroqApiKey)) + "\",";
   out += "\"model\":\"" + jsonEscape(savedChatModel) + "\",";
-  out += "\"voice\":\"" + jsonEscape(savedVoiceName) + "\",";
   out += "\"tts\":" + String(savedTtsEnabled ? "true" : "false") + ",";
   out += "\"vol\":" + String((int)speakerVolumePct) + ",";
   out += "\"wakeMode\":" + String((int)savedWakeMode) + ",";
-  out += "\"wakePhrases\":\"" + jsonEscape(savedWakePhrases) + "\",";
-  out += "\"backendMode\":" + String((int)savedBackendMode) + ",";
-  out += "\"relayUrl\":\"" + jsonEscape(savedRelayUrl) + "\",";
-  out += "\"relayTokenSet\":" + String(savedRelayToken.length() > 0 ? "true" : "false") + ",";
-  out += "\"relayTokenMasked\":\"" + jsonEscape(maskApiKey(savedRelayToken)) + "\"";
+  out += "\"wakePhrases\":\"" + jsonEscape(savedWakePhrases) + "\"";
   out += "}";
   return out;
 }
@@ -365,12 +331,8 @@ String buildPortalHtml() {
   if (savedGroqApiKey.length() > 0) {
     page += "Groq TTS Fallback: <span class='ok'>Configured (" + htmlEscape(maskApiKey(savedGroqApiKey)) + ")</span><br>";
   }
-  page += "Model: <b>" + htmlEscape(savedChatModel) + "</b> | Voice: <b>" + htmlEscape(savedVoiceName) + "</b> | TTS: <b>" + String(savedTtsEnabled ? "ON" : "OFF") + "</b><br>";
-  page += "Wake Word: <b>" + String(savedWakeMode == WAKE_MODE_HIESP ? "Hi ESP (WakeNet9)" : (savedWakeMode == WAKE_MODE_CUSTOM ? htmlEscape(savedWakePhrases) : String("OFF (Button Only)"))) + "</b><br>";
-  page += "Backend: <b>" + String(savedBackendMode == BACKEND_V2_RELAY ? "V2 cPanel Relay" : "V1 Direct") + "</b>";
-  if (savedBackendMode == BACKEND_V2_RELAY) {
-    page += savedRelayToken.length() > 0 ? " (Token: <span class='ok'>" + htmlEscape(maskApiKey(savedRelayToken)) + "</span>)" : " (<span class='warn'>No Token</span>)";
-  }
+  page += "Model: <b>" + htmlEscape(savedChatModel) + "</b> | TTS: <b>" + String(savedTtsEnabled ? "ON" : "OFF") + "</b> | Vol: <b>" + String((int)speakerVolumePct) + "%</b><br>";
+  page += "Wake Word: <b>" + String(savedWakeMode == WAKE_MODE_HIESP ? "Hi ESP (WakeNet9)" : (savedWakeMode == WAKE_MODE_CUSTOM ? htmlEscape(savedWakePhrases) : String("OFF (Button Only)"))) + "</b>";
   page += "</div>";
 
   page += "<div style='display:flex;justify-content:space-between;align-items:center'>";
@@ -416,14 +378,6 @@ String buildPortalHtml() {
   page += String("<option value='gemini-3.5-flash'") + (savedChatModel == "gemini-3.5-flash" ? " selected" : "") + ">gemini-3.5-flash (Balanced / Smarter)</option>";
   page += "</select>";
 
-  page += "<label for='voice'>TTS Voice</label>";
-  page += "<select id='voice' name='voice'>";
-  const char *voices[] = {"Kore", "Puck", "Charon", "Zephyr", "Aoede"};
-  for (const char *v : voices) {
-    page += "<option value='" + String(v) + "'" + (savedVoiceName == v ? " selected" : "") + ">" + String(v) + "</option>";
-  }
-  page += "</select>";
-
   page += "<label class='row'><input id='tts' name='tts' type='checkbox' value='1'" + String(savedTtsEnabled ? " checked" : "") + "> Speak Replies (TTS)</label>";
 
   page += "<label for='vol'>Speaker Volume</label>";
@@ -433,23 +387,6 @@ String buildPortalHtml() {
     page += "<option value='" + String((int)v) + "'" + (speakerVolumePct == v ? " selected" : "") + ">" + String((int)v) + "%</option>";
   }
   page += "</select>";
-
-  page += "<hr class='div'><h2>Backend Mode (V1 vs V2 Relay)</h2>";
-  page += "<label for='backendMode'>Voice Processing Backend</label>";
-  page += "<select id='backendMode' name='backendMode' onchange='toggleRelayBox()'>";
-  page += String("<option value='1'") + (savedBackendMode == BACKEND_V2_RELAY ? " selected" : "") + ">V2 cPanel Relay (Groq Whisper + Gemini + Edge TTS)</option>";
-  page += String("<option value='0'") + (savedBackendMode == BACKEND_V1_DIRECT ? " selected" : "") + ">V1 Direct (ESP32 -> Gemini + Groq TTS)</option>";
-  page += "</select>";
-
-  page += "<div id='relayBox' style='" + String(savedBackendMode == BACKEND_V2_RELAY ? "" : "display:none") + "'>";
-  page += "<label for='relayUrl'>cPanel Relay Endpoint URL</label>";
-  page += "<input id='relayUrl' name='relayUrl' type='text' maxlength='180' placeholder='https://amarbusiness.net/voice-relay/voice-relay' value=\"" + htmlEscape(savedRelayUrl) + "\">";
-  page += "<label for='relayToken'>Relay Secret Token (X-Relay-Token)</label>";
-  page += "<input id='relayToken' name='relayToken' type='password' maxlength='96' placeholder='";
-  page += (savedRelayToken.length() > 0) ? "Leave blank to keep saved token" : "Enter RELAY_TOKEN (e.g. asdf123456)";
-  page += "'>";
-  page += "<label class='row'><input type='checkbox' onclick=\"var r=document.getElementById('relayToken');r.type=this.checked?'text':'password';\"> Show relay token</label>";
-  page += "</div>";
 
   page += "<hr class='div'><h2>Hands-Free Wake Word</h2>";
   page += "<label for='wakeMode'>Wake Activation Mode</label>";
@@ -488,18 +425,15 @@ String buildPortalHtml() {
   page += "else{h+=\"Wi-Fi: <span class='warn'>Setup Hotspot (" + String(SETUP_AP_SSID) + ")</span><br>Setup IP: <b>\"+esc(st.apIp||'192.168.4.1')+\"</b><br>\";}";
   page += "h+=st.apiConfigured?\"API Key: <span class='ok'>Configured (\"+esc(st.apiMasked)+\")</span><br>\":\"API Key: <span class='warn'>Not Set</span><br>\";";
   page += "if(st.groqConfigured){h+=\"Groq TTS Fallback: <span class='ok'>Configured (\"+esc(st.groqMasked)+\")</span><br>\";}";
-  page += "h+=\"Model: <b>\"+esc(st.model)+\"</b> | Voice: <b>\"+esc(st.voice)+\"</b> | TTS: <b>\"+(st.tts?'ON':'OFF')+\"</b><br>\";";
+  page += "h+=\"Model: <b>\"+esc(st.model)+\"</b> | TTS: <b>\"+(st.tts?'ON':'OFF')+\"</b> | Vol: <b>\"+st.vol+\"%</b><br>\";";
   page += "var wm=st.wakeMode===1?'Hi ESP (WakeNet9)':(st.wakeMode===2?esc(st.wakePhrases):'OFF (Button Only)');";
-  page += "h+=\"Wake Word: <b>\"+wm+\"</b><br>\";";
-  page += "h+=\"Backend: <b>\"+(st.backendMode===1?'V2 cPanel Relay':'V1 Direct')+\"</b>\";";
-  page += "if(st.backendMode===1){h+=st.relayTokenSet?\" (Token: <span class='ok'>\"+esc(st.relayTokenMasked)+\"</span>)\":\" (<span class='warn'>No Token</span>)\";}";
+  page += "h+=\"Wake Word: <b>\"+wm+\"</b>\";";
   page += "document.getElementById('statusBox').innerHTML=h;";
   page += "document.getElementById('clearWifiBtn').style.display=st.hasSavedWifi?'block':'none';";
   page += "document.getElementById('clearApiBtn').style.display=st.apiConfigured?'block':'none';";
   page += "document.getElementById('pass').placeholder=st.hasSavedWifi?'Leave blank to keep saved password':'Enter Wi-Fi password';";
   page += "document.getElementById('apikey').placeholder=st.apiConfigured?'Leave blank to keep saved key':'Paste Gemini API key (AQ.../AIza...)';";
   page += "document.getElementById('groqkey').placeholder=st.groqConfigured?'Leave blank to keep saved Groq key':'Paste Groq API key (gsk_...)';";
-  page += "document.getElementById('relayToken').placeholder=st.relayTokenSet?'Leave blank to keep saved token':'Enter RELAY_TOKEN (e.g. asdf123456)';";
   page += "}";
   page += "function startPoll(){if(pollTimer)clearInterval(pollTimer);pollCount=0;pollTimer=setInterval(function(){pollCount++;";
   page += "req('GET','/api/status',null,4000,function(ok,txt){if(!ok){if(pollCount>=15){clearInterval(pollTimer);pollTimer=null;}return;}";
@@ -512,16 +446,15 @@ String buildPortalHtml() {
   page += "function clearItem(url,q){if(!confirm(q))return;req('POST',url,'ajax=1',6000,function(ok,txt){if(!ok){showMsg('Request failed.',false);return;}";
   page += "try{var d=JSON.parse(txt);if(d.status)renderStatus(d.status);showMsg(esc(d.message||'Cleared.'),true);}catch(e){showMsg('Cleared.',true);}});}" ;
   page += "function toggleWakeBox(){document.getElementById('wakePhraseBox').style.display=(document.getElementById('wakeMode').value==='2')?'block':'none';}";
-  page += "function toggleRelayBox(){document.getElementById('relayBox').style.display=(document.getElementById('backendMode').value==='1')?'block':'none';}";
   page += "document.getElementById('setupForm').onsubmit=function(e){if(e&&e.preventDefault)e.preventDefault();";
   page += "var btn=document.getElementById('saveBtn');btn.disabled=true;btn.innerHTML='Saving...';";
-  page += "var kv=['ajax=1','ssid='+encodeURIComponent(document.getElementById('ssid').value),'pass='+encodeURIComponent(document.getElementById('pass').value),'apikey='+encodeURIComponent(document.getElementById('apikey').value),'groqkey='+encodeURIComponent(document.getElementById('groqkey').value),'model='+encodeURIComponent(document.getElementById('model').value),'voice='+encodeURIComponent(document.getElementById('voice').value),'vol='+encodeURIComponent(document.getElementById('vol').value),'backendMode='+encodeURIComponent(document.getElementById('backendMode').value),'relayUrl='+encodeURIComponent(document.getElementById('relayUrl').value),'relayToken='+encodeURIComponent(document.getElementById('relayToken').value),'wakeMode='+encodeURIComponent(document.getElementById('wakeMode').value),'wakePhrases='+encodeURIComponent(document.getElementById('wakePhrases').value)];";
+  page += "var kv=['ajax=1','ssid='+encodeURIComponent(document.getElementById('ssid').value),'pass='+encodeURIComponent(document.getElementById('pass').value),'apikey='+encodeURIComponent(document.getElementById('apikey').value),'groqkey='+encodeURIComponent(document.getElementById('groqkey').value),'model='+encodeURIComponent(document.getElementById('model').value),'vol='+encodeURIComponent(document.getElementById('vol').value),'wakeMode='+encodeURIComponent(document.getElementById('wakeMode').value),'wakePhrases='+encodeURIComponent(document.getElementById('wakePhrases').value)];";
   page += "if(document.getElementById('openNet').checked)kv.push('openNet=1');";
   page += "if(document.getElementById('tts').checked)kv.push('tts=1');";
   page += "req('POST','/save',kv.join('&'),8000,function(ok,txt){";
   page += "if(!ok){btn.disabled=false;btn.innerHTML='Save Settings';showMsg('Save timed out or connection lost. Check OLED screen for status.',false);return;}";
   page += "try{var d=JSON.parse(txt);if(d.status)renderStatus(d.status);showMsg(esc(d.message||'Saved.'),!!d.ok);";
-  page += "if(d.ok){document.getElementById('pass').value='';document.getElementById('apikey').value='';document.getElementById('groqkey').value='';document.getElementById('relayToken').value='';document.getElementById('openNet').checked=false;}";
+  page += "if(d.ok){document.getElementById('pass').value='';document.getElementById('apikey').value='';document.getElementById('groqkey').value='';document.getElementById('openNet').checked=false;}";
   page += "if(d.rebooting){if(pollTimer){clearInterval(pollTimer);pollTimer=null;}btn.disabled=true;btn.innerHTML='Rebooting...';}";
   page += "else{btn.disabled=false;btn.innerHTML='Save Settings';if(d.wifiReconnecting)startPoll();}";
   page += "}catch(err){btn.disabled=false;btn.innerHTML='Save Settings';showMsg('Saved.',true);}});return false;};";
@@ -551,7 +484,6 @@ void setupWebServerRoutes() {
     String key   = webServer.arg("apikey");
     String gKey  = webServer.arg("groqkey");
     String model = webServer.arg("model");
-    String voice = webServer.arg("voice");
     bool tts     = webServer.hasArg("tts");
     int volArg   = webServer.hasArg("vol") ? webServer.arg("vol").toInt() : (int)speakerVolumePct;
     if (volArg < 5 || volArg > 100) volArg = DEFAULT_SPEAKER_VOLUME_PCT;
@@ -564,57 +496,35 @@ void setupWebServerRoutes() {
     wPhrases.trim();
     if (wPhrases.length() == 0) wPhrases = DEFAULT_WAKE_PHRASES;
 
-    int bmArg = webServer.hasArg("backendMode") ? webServer.arg("backendMode").toInt() : (int)savedBackendMode;
-    if (bmArg < BACKEND_V1_DIRECT || bmArg > BACKEND_V2_RELAY) bmArg = DEFAULT_BACKEND_MODE;
-    uint8_t bMode = (uint8_t)bmArg;
-    String rUrl = webServer.hasArg("relayUrl") ? webServer.arg("relayUrl") : savedRelayUrl;
-    String rTok = webServer.hasArg("relayToken") ? webServer.arg("relayToken") : "";
-    rUrl.trim();
-    rTok.trim();
-    String finalRelayTok = (rTok.length() > 0) ? rTok : savedRelayToken;
-    bool relayChanged = (bMode != savedBackendMode) || (rUrl != savedRelayUrl) || (rTok.length() > 0);
-
     ssid.trim();
     key.trim();
     gKey.trim();
     model.trim();
-    voice.trim();
 
     if (!isValidChatModel(model)) model = DEFAULT_CHAT_MODEL;
-    if (!isValidVoiceName(voice)) voice = DEFAULT_VOICE_NAME;
 
     bool ok = true;
     String msg = "";
 
-    // 1. Update Gemini API & Audio settings (preserving savedApiKey when left blank)
+    // 1. Update API & Audio settings (preserving savedApiKey when left blank)
     String finalKey  = (key.length() > 0) ? key : savedApiKey;
     String finalGroq = (gKey.length() > 0) ? gKey : savedGroqApiKey;
     bool apiChanged = (key.length() > 0) ||
                       (gKey.length() > 0) ||
                       (model != savedChatModel) ||
-                      (voice != savedVoiceName) ||
                       (tts != savedTtsEnabled) ||
                       (volPct != speakerVolumePct) ||
                       (wMode != savedWakeMode) ||
                       (wPhrases != savedWakePhrases);
 
     if (apiChanged) {
-      saveApiConfig(finalKey, model, voice, tts, volPct, wMode, wPhrases, finalGroq);
-      Serial.printf("[API] Saved config: Key=%s | Model=%s | Voice=%s | TTS=%s | Vol=%u%%\n",
+      saveApiConfig(finalKey, model, tts, volPct, wMode, wPhrases, finalGroq);
+      Serial.printf("[API] Saved config: Key=%s | Model=%s | TTS=%s | Vol=%u%%\n",
                     savedApiKey.length() > 0 ? maskApiKey(savedApiKey).c_str() : "NONE",
                     savedChatModel.c_str(),
-                    savedVoiceName.c_str(),
                     savedTtsEnabled ? "ON" : "OFF",
                     (unsigned)speakerVolumePct);
       msg += (savedApiKey.length() > 0) ? "API & audio settings saved. " : "Preferences saved. ";
-    }
-    if (relayChanged) {
-      saveRelayConfig(bMode, rUrl, finalRelayTok);
-      Serial.printf("[Relay] Saved config: Mode=%s | URL=%s | Token=%s\n",
-                    savedBackendMode == BACKEND_V2_RELAY ? "V2_RELAY" : "V1_DIRECT",
-                    savedRelayUrl.c_str(),
-                    savedRelayToken.length() > 0 ? maskApiKey(savedRelayToken).c_str() : "NONE");
-      msg += "Relay settings saved. ";
     }
 
     // 2. Save Wi-Fi credentials (preserving savedPass if SSID unchanged and password blank)
@@ -628,7 +538,7 @@ void setupWebServerRoutes() {
       }
     }
 
-    if (savedSsid.length() == 0 && savedApiKey.length() == 0 && !apiChanged && !relayChanged) {
+    if (savedSsid.length() == 0 && savedApiKey.length() == 0 && !apiChanged) {
       ok = false;
       msg = "Enter a Wi-Fi SSID or Gemini API key to save.";
     }
