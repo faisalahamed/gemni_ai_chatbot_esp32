@@ -353,7 +353,7 @@ void loop() {
 #endif
 
   static uint32_t lastOledMs = 0;
-  const uint32_t oledIntervalMs = MIC_ALWAYS_LISTEN ? 60 : 250;
+  const uint32_t oledIntervalMs = MIC_ALWAYS_LISTEN ? 60 : 100;
   if (oledOk && !pendingReboot && (now - lastOledMs >= oledIntervalMs)) {
     lastOledMs = now;
     drawLiveDashboard();

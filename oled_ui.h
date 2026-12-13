@@ -595,69 +595,134 @@ void drawLiveDashboard() {
       display.print("Z");
     }
   } else {
-    // Calm idle Iron Man animated head (blinks + gentle glance + subtle breathing bob)
+    // Compact, sharp 3D Iron Man helmet with smooth left-right turn & upgraded radar HUD
     const float t = (float)nowMs / 1000.0f;
-    int dy = 5 + (int)roundf(sinf(t * 2.0f) * 1.0f); // Slightly lower to center cleanly on 64px
-    int glanceCycle = (int)((nowMs / 3200UL) % 4UL);
-    int dx = (glanceCycle == 1) ? -4 : ((glanceCycle == 3) ? 4 : 0);
-    int cx = 64 + dx;
+    const float yaw = sinf(t * 0.90f) * 0.42f;  // Smooth ~24 deg left-right 3D head turn
+    const float cosY = cosf(yaw);
+    const float sinY = sinf(yaw);
+    const float cx = 64.0f;
+    const float cy = 28.0f + sinf(t * 2.0f) * 1.0f;
+    const float fov = 66.0f;                    // ~20% smaller for clean breathing room
+    const float camZ = 68.0f;
 
-    uint32_t blinkPhase = nowMs % 4000UL;
-    bool eyesClosed = (blinkPhase < 180UL);
+    auto projX = [&](float x, float z) -> int {
+      float rz = x * sinY + z * cosY;
+      float rx = x * cosY - z * sinY;
+      return (int)roundf(cx + (rx * fov) / (camZ - rz));
+    };
+    auto projY = [&](float x, float y, float z) -> int {
+      float rz = x * sinY + z * cosY;
+      return (int)roundf(cy + (y * fov) / (camZ - rz));
+    };
 
-    // Outer Helmet Silhouette
-    display.drawLine(cx - 12, 3 + dy, cx + 12, 3 + dy, SH110X_WHITE);
-    display.drawLine(cx - 12, 3 + dy, cx - 20, 12 + dy, SH110X_WHITE);
-    display.drawLine(cx + 12, 3 + dy, cx + 20, 12 + dy, SH110X_WHITE);
-    display.drawLine(cx - 20, 12 + dy, cx - 22, 29 + dy, SH110X_WHITE);
-    display.drawLine(cx + 20, 12 + dy, cx + 22, 29 + dy, SH110X_WHITE);
-    display.drawLine(cx - 22, 29 + dy, cx - 15, 42 + dy, SH110X_WHITE);
-    display.drawLine(cx + 22, 29 + dy, cx + 15, 42 + dy, SH110X_WHITE);
-    display.drawLine(cx - 15, 42 + dy, cx - 9, 49 + dy, SH110X_WHITE);
-    display.drawLine(cx + 15, 42 + dy, cx + 9, 49 + dy, SH110X_WHITE);
-    display.drawLine(cx - 9, 49 + dy, cx + 9, 49 + dy, SH110X_WHITE);
+    struct Vec3 { float x, y, z; };
+    // Crisp iconic Iron Man faceplate + shallow side depth (no messy back-wire clutter)
+    static const Vec3 V[] = {
+      // 0-1: Helmet crown top left/right
+      { -9, -22,  10}, {  9, -22,  10},
+      // 2-3: Upper dome widest temple left/right
+      {-16, -11,   6}, { 16, -11,   6},
+      // 4-5: Cheekbone outer left/right
+      {-17,   3,   8}, { 17,   3,   8},
+      // 6-7: Jaw corner left/right
+      {-12,  15,  10}, { 12,  15,  10},
+      // 8-9: Strong square chin left/right
+      { -6,  21,  13}, {  6,  21,  13},
+      // 10-11: Inner brow shield left/right
+      { -5, -10,  15}, {  5, -10,  15},
+      // 12-13: Inner cheek plate left/right
+      { -7,   9,  15}, {  7,   9,  15},
+      // 14-15: Chin vent / mouth slit left/right
+      { -7,  14,  15}, {  7,  14,  15},
+      // 16-17: Center crown peak ridge
+      {  0, -24,   9}, {  0, -10,  16},
+      // 18-19: Subtle side ear-armor flare left/right
+      {-19,  -3,   2}, { 19,  -3,   2}
+    };
+    static const uint8_t E[][2] = {
+      // Outer helmet silhouette
+      {0,16}, {16,1}, {0,2}, {1,3}, {2,4}, {3,5}, {4,6}, {5,7}, {6,8}, {7,9}, {8,9},
+      // Side armor depth accents
+      {2,18}, {18,4}, {3,19}, {19,5},
+      // Iconic forehead & faceplate crest
+      {0,10}, {1,11}, {10,17}, {17,11}, {2,10}, {3,11},
+      // Cheekbone & sharp chin plate lines
+      {4,12}, {5,13}, {12,14}, {13,15}, {14,15}, {14,8}, {15,9},
+      // Classic Iron Man mouth vent slit
+      {6,14}, {7,15}
+    };
 
-    // Inner Faceplate Contour Lines
-    display.drawLine(cx - 9, 4 + dy, cx - 6, 15 + dy, SH110X_WHITE);
-    display.drawLine(cx + 9, 4 + dy, cx + 6, 15 + dy, SH110X_WHITE);
-    display.drawLine(cx - 19, 17 + dy, cx - 6, 15 + dy, SH110X_WHITE);
-    display.drawLine(cx + 19, 17 + dy, cx + 6, 15 + dy, SH110X_WHITE);
-    display.drawLine(cx - 6, 15 + dy, cx + 6, 15 + dy, SH110X_WHITE);
-    display.drawLine(cx - 19, 31 + dy, cx - 10, 38 + dy, SH110X_WHITE);
-    display.drawLine(cx + 19, 31 + dy, cx + 10, 38 + dy, SH110X_WHITE);
-    display.drawLine(cx - 9, 41 + dy, cx + 9, 41 + dy, SH110X_WHITE);
-    display.drawLine(cx - 7, 45 + dy, cx + 7, 45 + dy, SH110X_WHITE);
+    for (size_t i = 0; i < sizeof(E) / sizeof(E[0]); i++) {
+      const Vec3 &a = V[E[i][0]];
+      const Vec3 &b = V[E[i][1]];
+      display.drawLine(projX(a.x, a.z), projY(a.x, a.y, a.z),
+                       projX(b.x, b.z), projY(b.x, b.y, b.z), SH110X_WHITE);
+    }
 
-    // Glowing Iron Man Eyes (with blink)
-    if (eyesClosed) {
-      display.drawLine(cx - 17, 24 + dy, cx - 6, 25 + dy, SH110X_WHITE);
-      display.drawLine(cx + 6, 25 + dy, cx + 17, 24 + dy, SH110X_WHITE);
-    } else {
-      display.fillTriangle(cx - 18, 22 + dy, cx - 5, 24 + dy, cx - 6, 28 + dy, SH110X_WHITE);
-      display.fillTriangle(cx - 18, 22 + dy, cx - 16, 27 + dy, cx - 6, 28 + dy, SH110X_WHITE);
-      display.fillTriangle(cx + 18, 22 + dy, cx + 5, 24 + dy, cx + 6, 28 + dy, SH110X_WHITE);
-      display.fillTriangle(cx + 18, 22 + dy, cx + 16, 27 + dy, cx + 6, 28 + dy, SH110X_WHITE);
+    // Glowing slanted Iron Man eyes (visible whenever helmet faces forward)
+    if (cosY > 0.12f) {
+      uint32_t blinkPhase = nowMs % 4200UL;
+      bool eyesClosed = (blinkPhase < 170UL);
+      if (eyesClosed) {
+        display.drawLine(projX(-14, 15), projY(-14, -3, 15),
+                         projX( -5, 17), projY( -5, -2, 17), SH110X_WHITE);
+        display.drawLine(projX( 14, 15), projY( 14, -3, 15),
+                         projX(  5, 17), projY(  5, -2, 17), SH110X_WHITE);
+      } else {
+        display.fillTriangle(projX(-15, 14), projY(-15, -5, 14),
+                             projX( -4, 17), projY( -4, -3, 17),
+                             projX( -6, 17), projY( -6,  1, 17), SH110X_WHITE);
+        display.fillTriangle(projX(-15, 14), projY(-15, -5, 14),
+                             projX(-13, 14), projY(-13,  0, 14),
+                             projX( -6, 17), projY( -6,  1, 17), SH110X_WHITE);
+        display.fillTriangle(projX( 15, 14), projY( 15, -5, 14),
+                             projX(  4, 17), projY(  4, -3, 17),
+                             projX(  6, 17), projY(  6,  1, 17), SH110X_WHITE);
+        display.fillTriangle(projX( 15, 14), projY( 15, -5, 14),
+                             projX( 13, 14), projY( 13,  0, 14),
+                             projX(  6, 17), projY(  6,  1, 17), SH110X_WHITE);
+      }
     }
 
     // Subtle robotic corner HUD brackets
-    display.drawFastHLine(1, 1, 7, SH110X_WHITE);   display.drawFastVLine(1, 1, 7, SH110X_WHITE);
-    display.drawFastHLine(120, 1, 7, SH110X_WHITE); display.drawFastVLine(126, 1, 7, SH110X_WHITE);
-    display.drawFastHLine(1, 62, 7, SH110X_WHITE);  display.drawFastVLine(1, 56, 7, SH110X_WHITE);
-    display.drawFastHLine(120, 62, 7, SH110X_WHITE);display.drawFastVLine(126, 56, 7, SH110X_WHITE);
+    display.drawFastHLine(1, 1, 7, SH110X_WHITE);    display.drawFastVLine(1, 1, 7, SH110X_WHITE);
+    display.drawFastHLine(120, 1, 7, SH110X_WHITE);  display.drawFastVLine(126, 1, 7, SH110X_WHITE);
+    display.drawFastHLine(1, 62, 7, SH110X_WHITE);   display.drawFastVLine(1, 56, 7, SH110X_WHITE);
+    display.drawFastHLine(120, 62, 7, SH110X_WHITE); display.drawFastVLine(126, 56, 7, SH110X_WHITE);
 
-    // Left HUD: Mini spinning Arc-Reactor radar + standby bars
-    const int rx = 18, ry = 24;
-    display.drawCircle(rx, ry, 10, SH110X_WHITE);
+    // Left HUD: Upgraded Dual-Ring Radar with Sweeping Wedge, Crosshairs & Target Blip
+    const int rx = 19, ry = 24;
+    display.drawCircle(rx, ry, 13, SH110X_WHITE);
+    display.drawCircle(rx, ry, 7, SH110X_WHITE);
     display.drawPixel(rx, ry, SH110X_WHITE);
-    float ra = t * 2.2f;
-    display.drawLine(rx, ry, rx + (int)roundf(cosf(ra) * 9.0f), ry + (int)roundf(sinf(ra) * 9.0f), SH110X_WHITE);
-    for (int i = 0; i < 4; i++) {
-      float a = -ra + (i * (float)M_PI / 2.0f);
-      display.drawPixel(rx + (int)roundf(cosf(a) * 12.0f), ry + (int)roundf(sinf(a) * 12.0f), SH110X_WHITE);
+    // Cardinal crosshair ticks
+    display.drawFastVLine(rx, ry - 15, 3, SH110X_WHITE);
+    display.drawFastVLine(rx, ry + 13, 3, SH110X_WHITE);
+    display.drawFastHLine(rx - 15, ry, 3, SH110X_WHITE);
+    display.drawFastHLine(rx + 13, ry, 3, SH110X_WHITE);
+    // Sweeping radar wedge (3 closely spaced rays for luminous beam look)
+    float ra = t * 2.5f;
+    for (int s = 0; s < 3; s++) {
+      float a = ra - (s * 0.16f);
+      display.drawLine(rx, ry,
+                       rx + (int)roundf(cosf(a) * 12.0f),
+                       ry + (int)roundf(sinf(a) * 12.0f), SH110X_WHITE);
     }
+    // Orbiting radar blip (blinks when sweep passes)
+    float blipAng = 0.9f + t * 0.25f;
+    int bx = rx + (int)roundf(cosf(blipAng) * 9.5f);
+    int by = ry + (int)roundf(sinf(blipAng) * 9.5f);
+    display.fillCircle(bx, by, 1, SH110X_WHITE);
+    // Rotating outer telemetry ticks
+    for (int i = 0; i < 6; i++) {
+      float a = -t * 1.4f + (i * (float)M_PI / 3.0f);
+      display.drawPixel(rx + (int)roundf(cosf(a) * 15.0f),
+                        ry + (int)roundf(sinf(a) * 15.0f), SH110X_WHITE);
+    }
+    // Pulsing horizontal signal bars below radar
     for (int b = 0; b < 3; b++) {
-      int w = 5 + (int)roundf(10.0f * (0.5f + 0.5f * sinf(t * 2.6f + b * 1.4f)));
-      display.fillRect(9, 42 + b * 5, w, 2, SH110X_WHITE);
+      int w = 5 + (int)roundf(12.0f * (0.5f + 0.5f * sinf(t * 2.6f + b * 1.4f)));
+      display.fillRect(8, 43 + b * 5, w, 2, SH110X_WHITE);
     }
 
     // Right HUD: Live standby telemetry equalizer + pulsing core diamond
