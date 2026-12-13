@@ -37,8 +37,18 @@ GROQ_FALLBACK_MODELS = [
 ]
 GEMINI_429_COOLDOWN_SEC = int(os.getenv("GEMINI_429_COOLDOWN_SEC", "600"))
 
-EDGE_VOICE_EN = os.getenv("EDGE_VOICE_EN", "en-US-AriaNeural").strip()
-EDGE_VOICE_BN = os.getenv("EDGE_VOICE_BN", "bn-BD-NabanitaNeural").strip()
+EDGE_VOICE_EN = os.getenv("EDGE_VOICE_EN", "en-US-AndrewNeural").strip()
+EDGE_VOICE_BN = os.getenv("EDGE_VOICE_BN", "bn-BD-PradeepNeural").strip()
+EDGE_VOICE_STYLE = os.getenv("EDGE_VOICE_STYLE", "hermes").strip().lower()
+
+VOICE_STYLE_PRESETS: Dict[str, Tuple[str, str]] = {
+    "normal": ("+0%", "+0Hz"),
+    "hermes": ("+8%", "-3Hz"),
+    "jarvis": ("-4%", "-8Hz"),
+    "ultron": ("-6%", "-16Hz"),
+    "robot":  ("-10%", "-24Hz"),
+    "cute":   ("+4%", "+12Hz"),
+}
 
 MAX_WAV_BYTES = int(os.getenv("MAX_WAV_BYTES", "1048576"))
 MAX_CHAT_TURNS = int(os.getenv("MAX_CHAT_TURNS", "6"))
@@ -130,10 +140,12 @@ def _b64_utf8(text: str) -> str:
     return base64.b64encode(text.encode("utf-8")).decode("ascii")
 
 
-def _check_relay_auth() -> bool:
+def _check_relay_auth(allow_query: bool = False) -> bool:
     if not RELAY_TOKEN:
         return True
     token = request.headers.get("X-Relay-Token", "").strip()
+    if not token and allow_query:
+        token = request.args.get("token", "").strip()
     return token == RELAY_TOKEN
 
 
@@ -148,8 +160,16 @@ def _pick_edge_voice(text: str, lang_hint: str = "", voice_en: str = "", voice_b
     return (voice_en or "").strip() or EDGE_VOICE_EN
 
 
-async def _edge_tts_bytes(text: str, voice: str) -> bytes:
-    communicate = edge_tts.Communicate(text, voice)
+def _resolve_voice_style(style: str = "") -> Tuple[str, str, str]:
+    key = (style or EDGE_VOICE_STYLE or "normal").strip().lower()
+    if key not in VOICE_STYLE_PRESETS:
+        key = "normal"
+    rate, pitch = VOICE_STYLE_PRESETS[key]
+    return key, rate, pitch
+
+
+async def _edge_tts_bytes(text: str, voice: str, rate: str = "+0%", pitch: str = "+0Hz") -> bytes:
+    communicate = edge_tts.Communicate(text, voice, rate=rate, pitch=pitch)
     chunks: List[bytes] = []
     async for msg in communicate.stream():
         if msg["type"] == "audio":
@@ -157,10 +177,12 @@ async def _edge_tts_bytes(text: str, voice: str) -> bytes:
     return b"".join(chunks)
 
 
-def synthesize_edge_tts_mp3(text: str, voice: str) -> bytes:
+def synthesize_edge_tts_mp3(text: str, voice: str, style: str = "") -> bytes:
     clean = VOL_TAG_RE.sub("", text or "").strip()
     if not clean:
         return b""
+
+    _, rate, pitch = _resolve_voice_style(style)
 
     # Run asyncio safely even if WSGI host already has a loop on the current thread
     try:
@@ -170,7 +192,7 @@ def synthesize_edge_tts_mp3(text: str, voice: str) -> bytes:
 
         def _runner() -> None:
             try:
-                result.append(asyncio.run(_edge_tts_bytes(clean, voice)))
+                result.append(asyncio.run(_edge_tts_bytes(clean, voice, rate, pitch)))
             except BaseException as exc:  # noqa: BLE001
                 err_box.append(exc)
 
@@ -181,7 +203,7 @@ def synthesize_edge_tts_mp3(text: str, voice: str) -> bytes:
             raise err_box[0]
         return result[0] if result else b""
     except RuntimeError:
-        return asyncio.run(_edge_tts_bytes(clean, voice))
+        return asyncio.run(_edge_tts_bytes(clean, voice, rate, pitch))
 
 
 def groq_whisper_transcribe(wav_bytes: bytes, groq_key: str, lang_hint: str = "") -> Tuple[int, str, str]:
@@ -334,17 +356,19 @@ def health():
 
 @app.route("/tts-test", methods=["GET"])
 def tts_test():
-    if not _check_relay_auth():
+    if not _check_relay_auth(allow_query=True):
         return jsonify({"error": "unauthorized"}), 401
 
     text = request.args.get("text", "Hello! Your ESP32 cPanel voice relay is working.").strip()
     lang = request.args.get("lang", "").strip()
     voice_en = request.args.get("voice_en", "").strip()
     voice_bn = request.args.get("voice_bn", "").strip()
+    req_style = request.args.get("style", "").strip()
     voice = _pick_edge_voice(text, lang, voice_en, voice_bn)
+    style_key, _, _ = _resolve_voice_style(req_style)
 
     try:
-        mp3_bytes = synthesize_edge_tts_mp3(text, voice)
+        mp3_bytes = synthesize_edge_tts_mp3(text, voice, style_key)
     except Exception as exc:  # noqa: BLE001
         return jsonify({"error": f"edge_tts_failed: {exc}"}), 502
 
@@ -355,6 +379,7 @@ def tts_test():
         headers={
             "Content-Length": str(len(mp3_bytes)),
             "X-Tts-Voice": voice,
+            "X-Tts-Style": style_key,
             "X-Reply-B64": _b64_utf8(text),
         },
     )
@@ -435,12 +460,14 @@ def voice_relay():
     mp3_bytes = b""
     req_voice_en = request.headers.get("X-Voice-En", "").strip()
     req_voice_bn = request.headers.get("X-Voice-Bn", "").strip()
+    req_style = request.headers.get("X-Voice-Style", "").strip()
     voice = _pick_edge_voice(reply_text, "", req_voice_en, req_voice_bn)
+    style_key, _, _ = _resolve_voice_style(req_style)
     tts_ms = 0
     if tts_enabled:
         t2 = time.monotonic()
         try:
-            mp3_bytes = synthesize_edge_tts_mp3(reply_text, voice)
+            mp3_bytes = synthesize_edge_tts_mp3(reply_text, voice, style_key)
         except Exception as exc:  # noqa: BLE001
             # Still return the text reply headers even if Edge TTS fails
             mp3_bytes = b""
@@ -460,6 +487,7 @@ def voice_relay():
             "X-Reply-B64": _b64_utf8(reply_text),
             "X-Chat-Model-Used": used_model,
             "X-Tts-Voice": voice,
+            "X-Tts-Style": style_key,
             "X-Relay-Timing": timing,
         },
     )

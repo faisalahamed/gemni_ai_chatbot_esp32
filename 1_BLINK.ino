@@ -26,7 +26,9 @@
 #include "wake_word.h"
 #include "storage_portal.h"
 #include "mp3_player.h"
+#include "thinking_sfx.h"
 #include "relay_client.h"
+#include "dataset_recorder.h"
 
 // Common entry point for both BOOT short-press and Wake-Word
 void onVoiceTrigger(bool useVadAutoStop = false) {
@@ -119,6 +121,7 @@ void setup() {
   }
 
   setupWebServerRoutes();
+  setupDatasetRecorderRoutes();
   updateStatusLed(true);
 
   if (!apPortalActive && savedWakeMode != WAKE_MODE_OFF) {
@@ -175,6 +178,7 @@ void loop() {
 
   // 1. Handle Web Portal, Captive DNS, and Non-Blocking Wi-Fi Reconnects
   updateWiFiManager();
+  serviceDatasetRecorder();
 
   // 2. Serial commands: 't' = API ping, 'v' = TTS test, 'r' = local rec/play, 'c' = clear chat, 's' = status, 'w' = Config AP, 'b' = chime
   while (Serial.available()) {

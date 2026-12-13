@@ -56,8 +56,9 @@ const uint8_t RGB_PIN = 48;
 #define DEFAULT_CHAT_MODEL "gemini-3.1-flash-lite"
 #define DEFAULT_RELAY_URL  "https://amarbusiness.net/voice-relay/voice-relay"
 #define DEFAULT_RELAY_TOKEN "asdf123456"
-#define DEFAULT_EDGE_VOICE_EN "en-US-AriaNeural"
-#define DEFAULT_EDGE_VOICE_BN "bn-BD-NabanitaNeural"
+#define DEFAULT_EDGE_VOICE_EN "en-US-AndrewNeural"
+#define DEFAULT_EDGE_VOICE_BN "bn-BD-PradeepNeural"
+#define DEFAULT_VOICE_STYLE   "hermes"
 
 // ==================== AUDIO & FEATURE FLAGS ==============
 #define SAMPLE_RATE 16000
@@ -82,7 +83,7 @@ enum WakeMode : uint8_t {
 #define DEFAULT_WAKE_PHRASES "Hey Jarvis, Jarvis, Hi ESP, Hi E S P"
 #define WAKE_POST_SPEAK_COOLDOWN_MS 350UL
 #define WAKE_NO_SPEECH_TIMEOUT_MS 3200UL
-#define IDLE_SLEEP_TIMEOUT_MS 45000UL // Show sleep animation after 45s of no activity
+#define IDLE_SLEEP_TIMEOUT_MS 600000UL // Show sleep animation after 10 min of no activity
 const size_t REC_SAMPLES = (size_t)(SAMPLE_RATE * REC_SECONDS);
 uint32_t activeRecSampleRate = SAMPLE_RATE;
 uint8_t speakerVolumePct = DEFAULT_SPEAKER_VOLUME_PCT;
@@ -133,6 +134,7 @@ String savedGroqApiKey = "";
 String savedChatModel = DEFAULT_CHAT_MODEL;
 String savedVoiceEn = DEFAULT_EDGE_VOICE_EN;
 String savedVoiceBn = DEFAULT_EDGE_VOICE_BN;
+String savedVoiceStyle = DEFAULT_VOICE_STYLE;
 bool savedTtsEnabled = true;
 uint8_t savedWakeMode = DEFAULT_WAKE_MODE;
 String savedWakePhrases = DEFAULT_WAKE_PHRASES;

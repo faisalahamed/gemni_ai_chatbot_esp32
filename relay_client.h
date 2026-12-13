@@ -222,6 +222,7 @@ inline bool sendVoiceRelayRequest(const uint8_t *wavData, size_t wavLen,
   hdr += "X-Chat-Model: " + savedChatModel + "\r\n";
   hdr += "X-Voice-En: " + savedVoiceEn + "\r\n";
   hdr += "X-Voice-Bn: " + savedVoiceBn + "\r\n";
+  hdr += "X-Voice-Style: " + savedVoiceStyle + "\r\n";
   hdr += "X-Tts-Enabled: " + String(savedTtsEnabled ? "1" : "0") + "\r\n";
   hdr += "X-Device-Id: " + WiFi.macAddress() + "\r\n";
   if (relayClearHistoryPending) {
@@ -321,6 +322,7 @@ inline bool sendVoiceRelayRequest(const uint8_t *wavData, size_t wavLen,
                 outTiming.c_str(), outVoice.c_str(), outReply.c_str());
   Serial.println("=============================================");
 
+  stopThinkingSfx();
   bool willSpeak = (savedTtsEnabled && spkInitOk);
   oledReplyViewer.start(outReply, willSpeak);
 
@@ -438,7 +440,8 @@ inline void runVoiceToRelay(bool useVadAutoStop = false) {
   snprintf(sendingLine, sizeof(sendingLine), "Relay %.1fs (%uKB)...",
            res.durationMs / 1000.0f, (unsigned)((wavBytes + 512) / 1024));
   rgbLedWrite(RGB_PIN, 0, BRIGHTNESS / 2, BRIGHTNESS);
-  drawStatusMessage("CPANEL RELAY", "Thinking...", sendingLine);
+  drawThinkingFrame(0);
+  startThinkingSfx();
   Serial.printf("[Relay] Uploading %.1fs WAV (%u B) to %s...\n",
                 res.durationMs / 1000.0f, (unsigned)wavBytes, savedRelayUrl.c_str());
 
@@ -453,6 +456,7 @@ inline void runVoiceToRelay(bool useVadAutoStop = false) {
     drawStatusMessage("RELAY RETRY", "Retrying...", sendingLine);
     ok = sendVoiceRelayRequest(wavBuffer, wavBytes, transcript, reply, voice, timing, httpCode, err);
   }
+  stopThinkingSfx();
 
   uint32_t dt = millis() - t0;
 

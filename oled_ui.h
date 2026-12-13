@@ -339,11 +339,11 @@ String sanitizeForOled(const String &in) {
 
 class OledReplyViewer {
 public:
-  static const size_t MAX_CHARS_PER_LINE = 21;
-  static const size_t LINES_PER_PAGE     = 4;
-  static const size_t MAX_REPLY_LINES    = 32;
-  static const uint32_t PAGE_ADVANCE_MS  = 3500UL;
-  static const uint32_t FINAL_HOLD_MS    = 5500UL;
+  static const size_t MAX_CHARS_PER_LINE = 21;    // 128px / 6px (clean small TextSize 1)
+  static const size_t LINES_PER_PAGE     = 5;     // 5 crisp lines per page
+  static const size_t MAX_REPLY_LINES    = 48;
+  static const uint32_t PAGE_ADVANCE_MS  = 3200UL;
+  static const uint32_t FINAL_HOLD_MS    = 4500UL;
 
   void start(const String &rawText, bool speaking = false) {
     String clean = sanitizeForOled(rawText);
@@ -392,17 +392,17 @@ public:
     }
 
     if (lineCount == 0) {
-      lines[lineCount++] = "(Empty reply)";
+      lines[lineCount++] = "...";
     }
     totalPages  = (lineCount + LINES_PER_PAGE - 1) / LINES_PER_PAGE;
     pageStartMs = millis();
-    drawCurrentPage();
+    drawPageAtOffset(currentPage, 0);
   }
 
   void setSpeaking(bool speaking) {
     speakingMode = speaking;
     pageStartMs  = millis();
-    if (active) drawCurrentPage();
+    if (active) drawPageAtOffset(currentPage, 0);
   }
 
   void dismiss() {
@@ -414,48 +414,72 @@ public:
     return active;
   }
 
-  void drawCurrentPage() {
-    if (!oledOk || !active) return;
-
-    display.clearDisplay();
-    display.setTextColor(SH110X_WHITE);
-    display.setTextSize(1);
-
-    // Header (y=0..10)
-    display.setCursor(0, 0);
-    if (totalPages > 1) {
-      display.printf("GEMINI (%u/%u)", (unsigned)(currentPage + 1), (unsigned)totalPages);
-    } else {
-      display.print("GEMINI REPLY");
-    }
-    display.drawFastHLine(0, 10, 128, SH110X_WHITE);
-
-    // Body: 4 wrapped lines at 9px pitch
-    size_t startIdx = currentPage * LINES_PER_PAGE;
+  void drawPageContent(size_t pageIdx, int xOffset) {
+    size_t startIdx = pageIdx * LINES_PER_PAGE;
+    size_t linesOnPage = 0;
     for (size_t i = 0; i < LINES_PER_PAGE; i++) {
+      if (startIdx + i < lineCount) linesOnPage++;
+    }
+    const int linePitch = 11;
+    int blockH = (int)linesOnPage * linePitch;
+    int usableH = (totalPages > 1) ? 56 : 64;
+    int baseY = (usableH - blockH) / 2 + 1;
+
+    display.setFont(nullptr);
+    display.setTextSize(1);
+    display.setTextWrap(false);
+    for (size_t i = 0; i < linesOnPage; i++) {
       size_t idx = startIdx + i;
-      if (idx >= lineCount) break;
-      display.setCursor(0, 14 + (int)(i * 9));
+      int w = (int)lines[idx].length() * 6;
+      int x = ((128 - w) / 2) + xOffset;
+      display.setCursor(x, baseY + (int)(i * linePitch));
       display.print(lines[idx]);
     }
+    display.setTextWrap(true);
+  }
 
-    // Thin page progress line at y=51
-    int barW = (int)(((currentPage + 1) * 128) / totalPages);
-    if (barW > 0) {
-      display.drawFastHLine(0, 51, barW, SH110X_WHITE);
+  void drawPageDots() {
+    if (totalPages <= 1) return;
+    const int dotStep = 8;
+    int totalW = (int)(totalPages - 1) * dotStep;
+    int startX = 64 - (totalW / 2);
+    for (size_t p = 0; p < totalPages && p < 12; p++) {
+      int cx = startX + (int)p * dotStep;
+      if (p == currentPage) {
+        display.fillCircle(cx, 61, 2, SH110X_WHITE);
+      } else {
+        display.drawPixel(cx, 61, SH110X_WHITE);
+      }
     }
+  }
 
-    // Footer (y=55)
-    display.setCursor(0, 55);
-    if (speakingMode) {
-      display.print("Speaking...");
-    } else if (totalPages > 1 && currentPage + 1 < totalPages) {
-      display.print("Next page... | BOOT");
-    } else {
-      display.print("BOOT: Ask again");
-    }
-
+  void drawPageAtOffset(size_t pageIdx, int xOffset) {
+    if (!oledOk || !active) return;
+    display.clearDisplay();
+    display.setTextColor(SH110X_WHITE);
+    drawPageContent(pageIdx, xOffset);
+    drawPageDots();
     display.display();
+  }
+
+  void animateToPage(size_t fromPage, size_t toPage) {
+    if (!oledOk || !active) return;
+    // Quick 4-frame horizontal slide transition (smooth & snappy)
+    const int shifts[] = {32, 64, 96, 128};
+    for (int s : shifts) {
+      display.clearDisplay();
+      display.setTextColor(SH110X_WHITE);
+      drawPageContent(fromPage, -s);
+      drawPageContent(toPage, 128 - s);
+      currentPage = toPage;
+      drawPageDots();
+      display.display();
+      delay(18);
+    }
+  }
+
+  void drawCurrentPage() {
+    drawPageAtOffset(currentPage, 0);
   }
 
   void update() {
@@ -464,9 +488,10 @@ public:
 
     if (currentPage + 1 < totalPages) {
       if (elapsed >= PAGE_ADVANCE_MS) {
-        currentPage++;
+        size_t nextPage = currentPage + 1;
+        animateToPage(currentPage, nextPage);
+        currentPage = nextPage;
         pageStartMs = millis();
-        drawCurrentPage();
       }
     } else if (!speakingMode && elapsed >= FINAL_HOLD_MS) {
       active = false;
@@ -570,36 +595,168 @@ void drawLiveDashboard() {
       display.print("Z");
     }
   } else {
-    uint32_t blinkPhase = nowMs % 3800UL;
+    // Calm idle Iron Man animated head (blinks + gentle glance + subtle breathing bob)
+    const float t = (float)nowMs / 1000.0f;
+    int dy = 5 + (int)roundf(sinf(t * 2.0f) * 1.0f); // Slightly lower to center cleanly on 64px
+    int glanceCycle = (int)((nowMs / 3200UL) % 4UL);
+    int dx = (glanceCycle == 1) ? -4 : ((glanceCycle == 3) ? 4 : 0);
+    int cx = 64 + dx;
+
+    uint32_t blinkPhase = nowMs % 4000UL;
     bool eyesClosed = (blinkPhase < 180UL);
-    int glanceCycle = (int)((nowMs / 2800UL) % 4UL);
-    int lookX = (glanceCycle == 1) ? -5 : ((glanceCycle == 3) ? 5 : 0);
 
-    const int eyeW = 30;
-    const int eyeH = 28;
-    const int eyeY = 10;
-    const int leftEyeX = 22 + lookX;
-    const int rightEyeX = 76 + lookX;
+    // Outer Helmet Silhouette
+    display.drawLine(cx - 12, 3 + dy, cx + 12, 3 + dy, SH110X_WHITE);
+    display.drawLine(cx - 12, 3 + dy, cx - 20, 12 + dy, SH110X_WHITE);
+    display.drawLine(cx + 12, 3 + dy, cx + 20, 12 + dy, SH110X_WHITE);
+    display.drawLine(cx - 20, 12 + dy, cx - 22, 29 + dy, SH110X_WHITE);
+    display.drawLine(cx + 20, 12 + dy, cx + 22, 29 + dy, SH110X_WHITE);
+    display.drawLine(cx - 22, 29 + dy, cx - 15, 42 + dy, SH110X_WHITE);
+    display.drawLine(cx + 22, 29 + dy, cx + 15, 42 + dy, SH110X_WHITE);
+    display.drawLine(cx - 15, 42 + dy, cx - 9, 49 + dy, SH110X_WHITE);
+    display.drawLine(cx + 15, 42 + dy, cx + 9, 49 + dy, SH110X_WHITE);
+    display.drawLine(cx - 9, 49 + dy, cx + 9, 49 + dy, SH110X_WHITE);
 
+    // Inner Faceplate Contour Lines
+    display.drawLine(cx - 9, 4 + dy, cx - 6, 15 + dy, SH110X_WHITE);
+    display.drawLine(cx + 9, 4 + dy, cx + 6, 15 + dy, SH110X_WHITE);
+    display.drawLine(cx - 19, 17 + dy, cx - 6, 15 + dy, SH110X_WHITE);
+    display.drawLine(cx + 19, 17 + dy, cx + 6, 15 + dy, SH110X_WHITE);
+    display.drawLine(cx - 6, 15 + dy, cx + 6, 15 + dy, SH110X_WHITE);
+    display.drawLine(cx - 19, 31 + dy, cx - 10, 38 + dy, SH110X_WHITE);
+    display.drawLine(cx + 19, 31 + dy, cx + 10, 38 + dy, SH110X_WHITE);
+    display.drawLine(cx - 9, 41 + dy, cx + 9, 41 + dy, SH110X_WHITE);
+    display.drawLine(cx - 7, 45 + dy, cx + 7, 45 + dy, SH110X_WHITE);
+
+    // Glowing Iron Man Eyes (with blink)
     if (eyesClosed) {
-      display.fillRoundRect(leftEyeX, eyeY + 13, eyeW, 4, 2, SH110X_WHITE);
-      display.fillRoundRect(rightEyeX, eyeY + 13, eyeW, 4, 2, SH110X_WHITE);
+      display.drawLine(cx - 17, 24 + dy, cx - 6, 25 + dy, SH110X_WHITE);
+      display.drawLine(cx + 6, 25 + dy, cx + 17, 24 + dy, SH110X_WHITE);
     } else {
-      display.fillRoundRect(leftEyeX, eyeY, eyeW, eyeH, 8, SH110X_WHITE);
-      display.fillRoundRect(rightEyeX, eyeY, eyeW, eyeH, 8, SH110X_WHITE);
-      int pupilXOff = (eyeW - 10) / 2 + (lookX / 2);
-      display.fillRoundRect(leftEyeX + pupilXOff, eyeY + 9, 10, 10, 3, SH110X_BLACK);
-      display.fillRoundRect(rightEyeX + pupilXOff, eyeY + 9, 10, 10, 3, SH110X_BLACK);
-      display.fillRect(leftEyeX + pupilXOff + 2, eyeY + 11, 3, 3, SH110X_WHITE);
-      display.fillRect(rightEyeX + pupilXOff + 2, eyeY + 11, 3, 3, SH110X_WHITE);
+      display.fillTriangle(cx - 18, 22 + dy, cx - 5, 24 + dy, cx - 6, 28 + dy, SH110X_WHITE);
+      display.fillTriangle(cx - 18, 22 + dy, cx - 16, 27 + dy, cx - 6, 28 + dy, SH110X_WHITE);
+      display.fillTriangle(cx + 18, 22 + dy, cx + 5, 24 + dy, cx + 6, 28 + dy, SH110X_WHITE);
+      display.fillTriangle(cx + 18, 22 + dy, cx + 16, 27 + dy, cx + 6, 28 + dy, SH110X_WHITE);
     }
 
-    // Friendly centered robot smile
-    display.fillRoundRect(52, 48, 24, 3, 1, SH110X_WHITE);
-    display.fillRect(49, 45, 3, 4, SH110X_WHITE);
-    display.fillRect(76, 45, 3, 4, SH110X_WHITE);
+    // Subtle robotic corner HUD brackets
+    display.drawFastHLine(1, 1, 7, SH110X_WHITE);   display.drawFastVLine(1, 1, 7, SH110X_WHITE);
+    display.drawFastHLine(120, 1, 7, SH110X_WHITE); display.drawFastVLine(126, 1, 7, SH110X_WHITE);
+    display.drawFastHLine(1, 62, 7, SH110X_WHITE);  display.drawFastVLine(1, 56, 7, SH110X_WHITE);
+    display.drawFastHLine(120, 62, 7, SH110X_WHITE);display.drawFastVLine(126, 56, 7, SH110X_WHITE);
+
+    // Left HUD: Mini spinning Arc-Reactor radar + standby bars
+    const int rx = 18, ry = 24;
+    display.drawCircle(rx, ry, 10, SH110X_WHITE);
+    display.drawPixel(rx, ry, SH110X_WHITE);
+    float ra = t * 2.2f;
+    display.drawLine(rx, ry, rx + (int)roundf(cosf(ra) * 9.0f), ry + (int)roundf(sinf(ra) * 9.0f), SH110X_WHITE);
+    for (int i = 0; i < 4; i++) {
+      float a = -ra + (i * (float)M_PI / 2.0f);
+      display.drawPixel(rx + (int)roundf(cosf(a) * 12.0f), ry + (int)roundf(sinf(a) * 12.0f), SH110X_WHITE);
+    }
+    for (int b = 0; b < 3; b++) {
+      int w = 5 + (int)roundf(10.0f * (0.5f + 0.5f * sinf(t * 2.6f + b * 1.4f)));
+      display.fillRect(9, 42 + b * 5, w, 2, SH110X_WHITE);
+    }
+
+    // Right HUD: Live standby telemetry equalizer + pulsing core diamond
+    for (int b = 0; b < 4; b++) {
+      int h = 4 + (int)roundf(16.0f * (0.5f + 0.5f * sinf(t * 3.1f + b * 1.15f)));
+      display.fillRect(100 + b * 6, 36 - h, 3, h, SH110X_WHITE);
+    }
+    int dm = 3 + (((nowMs / 500UL) % 2UL) ? 1 : 0);
+    display.drawLine(111, 44 - dm, 111 + dm, 44, SH110X_WHITE);
+    display.drawLine(111 + dm, 44, 111, 44 + dm, SH110X_WHITE);
+    display.drawLine(111, 44 + dm, 111 - dm, 44, SH110X_WHITE);
+    display.drawLine(111 - dm, 44, 111, 44 - dm, SH110X_WHITE);
+
+    // Subtle scanning pip gliding across the bottom center
+    int pipX = 46 + (int)roundf((0.5f + 0.5f * sinf(t * 1.8f)) * 36.0f);
+    display.drawFastHLine(44, 60, 40, SH110X_WHITE);
+    display.fillRect(pipX - 2, 59, 5, 3, SH110X_WHITE);
   }
 #endif
+
+  display.display();
+}
+
+// Iron Man animated helmet head thinking screen (128x64 OLED)
+inline void drawThinkingFrame(uint32_t elapsedMs) {
+  if (!oledOk) return;
+  display.clearDisplay();
+  display.setTextColor(SH110X_WHITE);
+
+  const float t = (float)elapsedMs / 1000.0f;
+  // Subtle vertical breathing bob (1px)
+  int dy = (int)roundf(sinf(t * 3.2f) * 1.0f);
+  const int cx = 64;
+
+  // --- Outer Helmet Silhouette ---
+  // Top crown & forehead crest
+  display.drawLine(cx - 12, 3 + dy, cx + 12, 3 + dy, SH110X_WHITE);
+  display.drawLine(cx - 12, 3 + dy, cx - 20, 12 + dy, SH110X_WHITE);
+  display.drawLine(cx + 12, 3 + dy, cx + 20, 12 + dy, SH110X_WHITE);
+  // Temples down to cheek edges
+  display.drawLine(cx - 20, 12 + dy, cx - 22, 29 + dy, SH110X_WHITE);
+  display.drawLine(cx + 20, 12 + dy, cx + 22, 29 + dy, SH110X_WHITE);
+  // Cheek angles to strong Iron Man jaw
+  display.drawLine(cx - 22, 29 + dy, cx - 15, 42 + dy, SH110X_WHITE);
+  display.drawLine(cx + 22, 29 + dy, cx + 15, 42 + dy, SH110X_WHITE);
+  // Chin bottom edge
+  display.drawLine(cx - 15, 42 + dy, cx - 9, 49 + dy, SH110X_WHITE);
+  display.drawLine(cx + 15, 42 + dy, cx + 9, 49 + dy, SH110X_WHITE);
+  display.drawLine(cx - 9, 49 + dy, cx + 9, 49 + dy, SH110X_WHITE);
+
+  // --- Inner Faceplate Contour Lines ---
+  // Forehead brow plate
+  display.drawLine(cx - 9, 4 + dy, cx - 6, 15 + dy, SH110X_WHITE);
+  display.drawLine(cx + 9, 4 + dy, cx + 6, 15 + dy, SH110X_WHITE);
+  display.drawLine(cx - 19, 17 + dy, cx - 6, 15 + dy, SH110X_WHITE);
+  display.drawLine(cx + 19, 17 + dy, cx + 6, 15 + dy, SH110X_WHITE);
+  display.drawLine(cx - 6, 15 + dy, cx + 6, 15 + dy, SH110X_WHITE);
+  // Cheek ridge lines down to jaw
+  display.drawLine(cx - 19, 31 + dy, cx - 10, 38 + dy, SH110X_WHITE);
+  display.drawLine(cx + 19, 31 + dy, cx + 10, 38 + dy, SH110X_WHITE);
+  // Mouth / chin vent slit
+  display.drawLine(cx - 9, 41 + dy, cx + 9, 41 + dy, SH110X_WHITE);
+  display.drawLine(cx - 7, 45 + dy, cx + 7, 45 + dy, SH110X_WHITE);
+
+  // --- Animated Glowing Iron Man Eyes ---
+  // Eyes pulse and sweep briefly like booting HUD optics
+  uint32_t eyePhase = elapsedMs % 2200UL;
+  bool eyeBlink = (eyePhase >= 1980UL && eyePhase < 2080UL);
+  if (eyeBlink) {
+    display.drawLine(cx - 17, 24 + dy, cx - 6, 25 + dy, SH110X_WHITE);
+    display.drawLine(cx + 6, 25 + dy, cx + 17, 24 + dy, SH110X_WHITE);
+  } else {
+    // Left glowing angled eye
+    display.fillTriangle(cx - 18, 22 + dy, cx - 5, 24 + dy, cx - 6, 28 + dy, SH110X_WHITE);
+    display.fillTriangle(cx - 18, 22 + dy, cx - 16, 27 + dy, cx - 6, 28 + dy, SH110X_WHITE);
+    // Right glowing angled eye
+    display.fillTriangle(cx + 18, 22 + dy, cx + 5, 24 + dy, cx + 6, 28 + dy, SH110X_WHITE);
+    display.fillTriangle(cx + 18, 22 + dy, cx + 16, 27 + dy, cx + 6, 28 + dy, SH110X_WHITE);
+  }
+
+  // Animated scanning dot gliding across brow line
+  int scanX = cx - 14 + (int)roundf((0.5f + 0.5f * sinf(t * 5.0f)) * 28.0f);
+  display.fillRect(scanX - 1, 13 + dy, 3, 2, SH110X_WHITE);
+
+  // Side HUD energy bars flanking the helmet
+  for (int b = 0; b < 3; b++) {
+    int h = 4 + (int)roundf(10.0f * (0.5f + 0.5f * sinf(t * 8.0f + b * 1.3f)));
+    display.fillRect(10 + b * 7, 27 - h / 2, 3, h, SH110X_WHITE);
+    display.fillRect(115 - b * 7, 27 - h / 2, 3, h, SH110X_WHITE);
+  }
+
+  // Crisp centered THINKING... text at bottom
+  int dots = (int)((elapsedMs / 350UL) % 4UL);
+  char label[16];
+  snprintf(label, sizeof(label), "THINKING%.*s", dots, "...");
+  int tw = (int)strlen(label) * 6;
+  display.setTextSize(1);
+  display.setCursor(64 - (tw / 2), 55);
+  display.print(label);
 
   display.display();
 }
