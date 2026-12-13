@@ -220,6 +220,8 @@ inline bool sendVoiceRelayRequest(const uint8_t *wavData, size_t wavLen,
   if (savedApiKey.length() > 0)     hdr += "X-Gemini-Key: " + savedApiKey + "\r\n";
   if (savedGroqApiKey.length() > 0) hdr += "X-Groq-Key: " + savedGroqApiKey + "\r\n";
   hdr += "X-Chat-Model: " + savedChatModel + "\r\n";
+  hdr += "X-Voice-En: " + savedVoiceEn + "\r\n";
+  hdr += "X-Voice-Bn: " + savedVoiceBn + "\r\n";
   hdr += "X-Tts-Enabled: " + String(savedTtsEnabled ? "1" : "0") + "\r\n";
   hdr += "X-Device-Id: " + WiFi.macAddress() + "\r\n";
   if (relayClearHistoryPending) {

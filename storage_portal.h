@@ -83,11 +83,24 @@ bool isValidChatModel(const String &m) {
           m == "gemini-3.5-flash");
 }
 
+bool isValidVoiceEn(const String &v) {
+  return (v == "en-US-AriaNeural" || v == "en-US-JennyNeural" ||
+          v == "en-US-GuyNeural" || v == "en-US-ChristopherNeural" ||
+          v == "en-GB-RyanNeural" || v == "en-GB-SoniaNeural");
+}
+
+bool isValidVoiceBn(const String &v) {
+  return (v == "bn-BD-NabanitaNeural" || v == "bn-BD-PradeepNeural" ||
+          v == "bn-IN-TanishaaNeural" || v == "bn-IN-BashkarNeural");
+}
+
 void loadApiConfig() {
   prefs.begin("api_cfg", true);
   savedApiKey      = prefs.getString("gemini_key", "");
   savedGroqApiKey  = prefs.getString("groq_key", "");
   savedChatModel   = prefs.getString("chat_model", DEFAULT_CHAT_MODEL);
+  savedVoiceEn     = prefs.getString("voice_en", DEFAULT_EDGE_VOICE_EN);
+  savedVoiceBn     = prefs.getString("voice_bn", DEFAULT_EDGE_VOICE_BN);
   savedTtsEnabled  = prefs.getBool("tts_enabled", true);
   uint8_t vol      = prefs.getUChar("spk_vol", DEFAULT_SPEAKER_VOLUME_PCT);
   uint8_t wMode    = prefs.getUChar("wake_mode", DEFAULT_WAKE_MODE);
@@ -102,6 +115,8 @@ void loadApiConfig() {
   savedGroqApiKey.trim();
   savedWakePhrases.trim();
   if (!isValidChatModel(savedChatModel)) savedChatModel = DEFAULT_CHAT_MODEL;
+  if (!isValidVoiceEn(savedVoiceEn)) savedVoiceEn = DEFAULT_EDGE_VOICE_EN;
+  if (!isValidVoiceBn(savedVoiceBn)) savedVoiceBn = DEFAULT_EDGE_VOICE_BN;
   if (vol < 5 || vol > 100) vol = DEFAULT_SPEAKER_VOLUME_PCT;
   if (wMode > WAKE_MODE_CUSTOM) wMode = DEFAULT_WAKE_MODE;
   if (savedWakePhrases.length() == 0) savedWakePhrases = DEFAULT_WAKE_PHRASES;
@@ -112,7 +127,9 @@ void loadApiConfig() {
 void saveApiConfig(const String &key, const String &model, bool ttsEnabled,
                    uint8_t volPct = speakerVolumePct, uint8_t wakeMode = savedWakeMode,
                    const String &wakePhrases = savedWakePhrases,
-                   const String &groqKey = savedGroqApiKey) {
+                   const String &groqKey = savedGroqApiKey,
+                   const String &voiceEn = savedVoiceEn,
+                   const String &voiceBn = savedVoiceBn) {
   if (volPct < 5 || volPct > 100) volPct = DEFAULT_SPEAKER_VOLUME_PCT;
   if (wakeMode > WAKE_MODE_CUSTOM) wakeMode = DEFAULT_WAKE_MODE;
   String cleanPhrases = wakePhrases;
@@ -120,11 +137,15 @@ void saveApiConfig(const String &key, const String &model, bool ttsEnabled,
   if (cleanPhrases.length() == 0) cleanPhrases = DEFAULT_WAKE_PHRASES;
   String cleanGroq = groqKey;
   cleanGroq.trim();
+  String vEn = isValidVoiceEn(voiceEn) ? voiceEn : String(DEFAULT_EDGE_VOICE_EN);
+  String vBn = isValidVoiceBn(voiceBn) ? voiceBn : String(DEFAULT_EDGE_VOICE_BN);
 
   prefs.begin("api_cfg", false);
   prefs.putString("gemini_key", key);
   prefs.putString("groq_key", cleanGroq);
   prefs.putString("chat_model", model);
+  prefs.putString("voice_en", vEn);
+  prefs.putString("voice_bn", vBn);
   prefs.putBool("tts_enabled", ttsEnabled);
   prefs.putUChar("spk_vol", volPct);
   prefs.putUChar("wake_mode", wakeMode);
@@ -134,6 +155,8 @@ void saveApiConfig(const String &key, const String &model, bool ttsEnabled,
   savedApiKey      = key;
   savedGroqApiKey  = cleanGroq;
   savedChatModel   = model;
+  savedVoiceEn     = vEn;
+  savedVoiceBn     = vBn;
   savedTtsEnabled  = ttsEnabled;
   speakerVolumePct = volPct;
   savedWakeMode    = wakeMode;
@@ -170,6 +193,8 @@ String buildStatusJson() {
   out += "\"groqConfigured\":" + String(savedGroqApiKey.length() > 0 ? "true" : "false") + ",";
   out += "\"groqMasked\":\"" + jsonEscape(maskApiKey(savedGroqApiKey)) + "\",";
   out += "\"model\":\"" + jsonEscape(savedChatModel) + "\",";
+  out += "\"voiceEn\":\"" + jsonEscape(savedVoiceEn) + "\",";
+  out += "\"voiceBn\":\"" + jsonEscape(savedVoiceBn) + "\",";
   out += "\"tts\":" + String(savedTtsEnabled ? "true" : "false") + ",";
   out += "\"vol\":" + String((int)speakerVolumePct) + ",";
   out += "\"wakeMode\":" + String((int)savedWakeMode) + ",";
@@ -378,6 +403,34 @@ String buildPortalHtml() {
   page += String("<option value='gemini-3.5-flash'") + (savedChatModel == "gemini-3.5-flash" ? " selected" : "") + ">gemini-3.5-flash (Balanced / Smarter)</option>";
   page += "</select>";
 
+  page += "<label for='voiceEn'>English Voice (Free Edge TTS)</label>";
+  page += "<select id='voiceEn' name='voiceEn'>";
+  const char *enVoices[][2] = {
+    {"en-US-AriaNeural", "US Female - Aria (Default)"},
+    {"en-US-JennyNeural", "US Female - Jenny"},
+    {"en-US-GuyNeural", "US Male - Guy"},
+    {"en-US-ChristopherNeural", "US Male - Christopher (Assistant)"},
+    {"en-GB-RyanNeural", "UK Male - Ryan (Jarvis Vibe)"},
+    {"en-GB-SoniaNeural", "UK Female - Sonia"}
+  };
+  for (int i = 0; i < 6; i++) {
+    page += "<option value='" + String(enVoices[i][0]) + "'" + (savedVoiceEn == enVoices[i][0] ? " selected" : "") + ">" + String(enVoices[i][1]) + "</option>";
+  }
+  page += "</select>";
+
+  page += "<label for='voiceBn'>Bangla Voice (Free Edge TTS)</label>";
+  page += "<select id='voiceBn' name='voiceBn'>";
+  const char *bnVoices[][2] = {
+    {"bn-BD-NabanitaNeural", "BD Female - Nabanita (Default)"},
+    {"bn-BD-PradeepNeural", "BD Male - Pradeep"},
+    {"bn-IN-TanishaaNeural", "IN Female - Tanishaa"},
+    {"bn-IN-BashkarNeural", "IN Male - Bashkar"}
+  };
+  for (int i = 0; i < 4; i++) {
+    page += "<option value='" + String(bnVoices[i][0]) + "'" + (savedVoiceBn == bnVoices[i][0] ? " selected" : "") + ">" + String(bnVoices[i][1]) + "</option>";
+  }
+  page += "</select>";
+
   page += "<label class='row'><input id='tts' name='tts' type='checkbox' value='1'" + String(savedTtsEnabled ? " checked" : "") + "> Speak Replies (TTS)</label>";
 
   page += "<label for='vol'>Speaker Volume</label>";
@@ -448,7 +501,7 @@ String buildPortalHtml() {
   page += "function toggleWakeBox(){document.getElementById('wakePhraseBox').style.display=(document.getElementById('wakeMode').value==='2')?'block':'none';}";
   page += "document.getElementById('setupForm').onsubmit=function(e){if(e&&e.preventDefault)e.preventDefault();";
   page += "var btn=document.getElementById('saveBtn');btn.disabled=true;btn.innerHTML='Saving...';";
-  page += "var kv=['ajax=1','ssid='+encodeURIComponent(document.getElementById('ssid').value),'pass='+encodeURIComponent(document.getElementById('pass').value),'apikey='+encodeURIComponent(document.getElementById('apikey').value),'groqkey='+encodeURIComponent(document.getElementById('groqkey').value),'model='+encodeURIComponent(document.getElementById('model').value),'vol='+encodeURIComponent(document.getElementById('vol').value),'wakeMode='+encodeURIComponent(document.getElementById('wakeMode').value),'wakePhrases='+encodeURIComponent(document.getElementById('wakePhrases').value)];";
+  page += "var kv=['ajax=1','ssid='+encodeURIComponent(document.getElementById('ssid').value),'pass='+encodeURIComponent(document.getElementById('pass').value),'apikey='+encodeURIComponent(document.getElementById('apikey').value),'groqkey='+encodeURIComponent(document.getElementById('groqkey').value),'model='+encodeURIComponent(document.getElementById('model').value),'voiceEn='+encodeURIComponent(document.getElementById('voiceEn').value),'voiceBn='+encodeURIComponent(document.getElementById('voiceBn').value),'vol='+encodeURIComponent(document.getElementById('vol').value),'wakeMode='+encodeURIComponent(document.getElementById('wakeMode').value),'wakePhrases='+encodeURIComponent(document.getElementById('wakePhrases').value)];";
   page += "if(document.getElementById('openNet').checked)kv.push('openNet=1');";
   page += "if(document.getElementById('tts').checked)kv.push('tts=1');";
   page += "req('POST','/save',kv.join('&'),8000,function(ok,txt){";
@@ -484,6 +537,8 @@ void setupWebServerRoutes() {
     String key   = webServer.arg("apikey");
     String gKey  = webServer.arg("groqkey");
     String model = webServer.arg("model");
+    String vEn   = webServer.hasArg("voiceEn") ? webServer.arg("voiceEn") : savedVoiceEn;
+    String vBn   = webServer.hasArg("voiceBn") ? webServer.arg("voiceBn") : savedVoiceBn;
     bool tts     = webServer.hasArg("tts");
     int volArg   = webServer.hasArg("vol") ? webServer.arg("vol").toInt() : (int)speakerVolumePct;
     if (volArg < 5 || volArg > 100) volArg = DEFAULT_SPEAKER_VOLUME_PCT;
@@ -502,6 +557,8 @@ void setupWebServerRoutes() {
     model.trim();
 
     if (!isValidChatModel(model)) model = DEFAULT_CHAT_MODEL;
+    if (!isValidVoiceEn(vEn)) vEn = DEFAULT_EDGE_VOICE_EN;
+    if (!isValidVoiceBn(vBn)) vBn = DEFAULT_EDGE_VOICE_BN;
 
     bool ok = true;
     String msg = "";
@@ -512,13 +569,15 @@ void setupWebServerRoutes() {
     bool apiChanged = (key.length() > 0) ||
                       (gKey.length() > 0) ||
                       (model != savedChatModel) ||
+                      (vEn != savedVoiceEn) ||
+                      (vBn != savedVoiceBn) ||
                       (tts != savedTtsEnabled) ||
                       (volPct != speakerVolumePct) ||
                       (wMode != savedWakeMode) ||
                       (wPhrases != savedWakePhrases);
 
     if (apiChanged) {
-      saveApiConfig(finalKey, model, tts, volPct, wMode, wPhrases, finalGroq);
+      saveApiConfig(finalKey, model, tts, volPct, wMode, wPhrases, finalGroq, vEn, vBn);
       Serial.printf("[API] Saved config: Key=%s | Model=%s | TTS=%s | Vol=%u%%\n",
                     savedApiKey.length() > 0 ? maskApiKey(savedApiKey).c_str() : "NONE",
                     savedChatModel.c_str(),

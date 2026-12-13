@@ -56,6 +56,8 @@ const uint8_t RGB_PIN = 48;
 #define DEFAULT_CHAT_MODEL "gemini-3.1-flash-lite"
 #define DEFAULT_RELAY_URL  "https://amarbusiness.net/voice-relay/voice-relay"
 #define DEFAULT_RELAY_TOKEN "asdf123456"
+#define DEFAULT_EDGE_VOICE_EN "en-US-AriaNeural"
+#define DEFAULT_EDGE_VOICE_BN "bn-BD-NabanitaNeural"
 
 // ==================== AUDIO & FEATURE FLAGS ==============
 #define SAMPLE_RATE 16000
@@ -64,7 +66,7 @@ const uint8_t RGB_PIN = 48;
 #define MIN_REC_MS 400UL
 #define VAD_SPEECH_RMS_THRESHOLD 350
 #define MIN_SPEECH_PEAK 600
-#define VAD_TRAILING_SILENCE_MS 1200UL
+#define VAD_TRAILING_SILENCE_MS 750UL
 #define DEFAULT_SPEAKER_VOLUME_PCT 20 // 0..100% output gain for MAX98357A
 #define MIC_ALWAYS_LISTEN                                                      \
   0 // Set to 1 to re-enable continuous live mic listening & VU meter
@@ -129,6 +131,8 @@ uint32_t apShutdownAtMs = 0;
 String savedApiKey = "";
 String savedGroqApiKey = "";
 String savedChatModel = DEFAULT_CHAT_MODEL;
+String savedVoiceEn = DEFAULT_EDGE_VOICE_EN;
+String savedVoiceBn = DEFAULT_EDGE_VOICE_BN;
 bool savedTtsEnabled = true;
 uint8_t savedWakeMode = DEFAULT_WAKE_MODE;
 String savedWakePhrases = DEFAULT_WAKE_PHRASES;

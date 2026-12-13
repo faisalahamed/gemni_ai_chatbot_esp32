@@ -4,6 +4,7 @@ import os
 import re
 import threading
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Dict, List, Tuple
 
 import edge_tts
@@ -53,6 +54,14 @@ SYSTEM_INSTRUCTION = (
     "prefix your reply with [VOL:+15], [VOL:-15], or [VOL:N] (N from 5 to 100) followed by a short confirmation."
 )
 
+TZ_OFFSET_HOURS = float(os.getenv("TZ_OFFSET_HOURS", "6"))  # Default UTC+6 (Bangladesh)
+
+
+def _build_system_instruction() -> str:
+    now_local = datetime.now(timezone(timedelta(hours=TZ_OFFSET_HOURS)))
+    dt_str = now_local.strftime("%A, %B %d, %Y at %I:%M %p")
+    return f"{SYSTEM_INSTRUCTION} Current date and time (UTC{TZ_OFFSET_HOURS:+g}): {dt_str}."
+
 VOL_TAG_RE = re.compile(r"\[vol:[^\]]+\]", re.IGNORECASE)
 BENGALI_CHAR_RE = re.compile(r"[\u0980-\u09FF]")
 
@@ -74,7 +83,7 @@ def _mark_gemini_429(model_name: str) -> None:
 
 def groq_llama_reply(groq_key: str, device_id: str, user_text: str, clear_history: bool) -> Tuple[int, str, str, str]:
     history = _get_device_history(device_id, clear_history)
-    messages = [{"role": "system", "content": SYSTEM_INSTRUCTION}]
+    messages = [{"role": "system", "content": _build_system_instruction()}]
     for t in history:
         role = "assistant" if t["role"] == "model" else "user"
         messages.append({"role": role, "content": t["text"]})
@@ -132,11 +141,11 @@ def _has_bengali(text: str) -> bool:
     return bool(BENGALI_CHAR_RE.search(text or ""))
 
 
-def _pick_edge_voice(text: str, lang_hint: str = "") -> str:
+def _pick_edge_voice(text: str, lang_hint: str = "", voice_en: str = "", voice_bn: str = "") -> str:
     hint = (lang_hint or "").strip().lower()
     if hint == "bn" or _has_bengali(text):
-        return EDGE_VOICE_BN
-    return EDGE_VOICE_EN
+        return (voice_bn or "").strip() or EDGE_VOICE_BN
+    return (voice_en or "").strip() or EDGE_VOICE_EN
 
 
 async def _edge_tts_bytes(text: str, voice: str) -> bytes:
@@ -240,7 +249,7 @@ def _call_gemini_parts(model_name: str, gemini_key: str, history: List[Dict[str,
     )
 
     body = {
-        "systemInstruction": {"parts": [{"text": SYSTEM_INSTRUCTION}]},
+        "systemInstruction": {"parts": [{"text": _build_system_instruction()}]},
         "contents": contents,
         "generationConfig": {
             "thinkingConfig": thinking_cfg,
@@ -330,7 +339,9 @@ def tts_test():
 
     text = request.args.get("text", "Hello! Your ESP32 cPanel voice relay is working.").strip()
     lang = request.args.get("lang", "").strip()
-    voice = _pick_edge_voice(text, lang)
+    voice_en = request.args.get("voice_en", "").strip()
+    voice_bn = request.args.get("voice_bn", "").strip()
+    voice = _pick_edge_voice(text, lang, voice_en, voice_bn)
 
     try:
         mp3_bytes = synthesize_edge_tts_mp3(text, voice)
@@ -422,7 +433,9 @@ def voice_relay():
 
     # 3. Edge TTS MP3
     mp3_bytes = b""
-    voice = _pick_edge_voice(reply_text)
+    req_voice_en = request.headers.get("X-Voice-En", "").strip()
+    req_voice_bn = request.headers.get("X-Voice-Bn", "").strip()
+    voice = _pick_edge_voice(reply_text, "", req_voice_en, req_voice_bn)
     tts_ms = 0
     if tts_enabled:
         t2 = time.monotonic()
